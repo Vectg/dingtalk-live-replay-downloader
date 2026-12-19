@@ -2,7 +2,7 @@
 
 [![Tampermonkey](https://img.shields.io/badge/Tampermonkey-userscript-blue)](https://www.tampermonkey.net/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.0-informational)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.1-informational)](CHANGELOG.md)
 
 在浏览器内下载钉钉直播**回放**：通过公开接口获取带签名的 m3u8 播放列表，下载全部切片并合并为一个文件. **无需登录钉钉账号**，打开回放页即可使用.
 

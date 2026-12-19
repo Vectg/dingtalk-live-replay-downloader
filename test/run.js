@@ -31,7 +31,7 @@ section('extract（抽取器自检）');
     for (const name of ['sanitize', 'fmtBytes', 'parseTimeArg', 'clipSegments',
         'parseAttributes', 'fetchAndParseM3u8', 'fixMp4Duration', 'parseSpsToDims',
         'findSpsCandidates', 'boxIter', 'mergeBuffers', 'parseUrl',
-        'dockMount', 'aria2SegName', 'aria2Options', 'aria2BuildBatch', 'aria2Explain', 'aria2Plan',
+        'dockMount', 'aria2SegName', 'aria2Options', 'aria2BuildBatch', 'aria2Explain', 'aria2BatchOutcome', 'aria2Plan',
         'chatNormalize', 'chatToTxt', 'chatToJson', 'chatToCsv', 'chatToHtml', 'chatFormat']) {
         let code = '';
         try {
@@ -75,6 +75,10 @@ section('sanitize / safeName / stamp');
     eq(sanitize(''), null, 'sanitize 空串 → null');
     eq(sanitize('x'.repeat(200)).length, 120, 'sanitize 截断到 120 字符');
     eq(sanitize('a\r\nb\tc'), 'a__b_c', 'sanitize CRLF 各自替换 + 制表 → 下划线');
+    eq(sanitize('标题...'), '标题', 'sanitize 去掉 Windows 非法尾部点');
+    eq(sanitize('标题. . '), '标题', 'sanitize 去掉尾部点与空格');
+    eq(sanitize('CON'), '_CON', 'sanitize 避开 Windows 保留设备名');
+    eq(sanitize('nul.txt'), '_nul.txt', 'sanitize 保留设备名带扩展名也加前缀');
     eq(safeName('我的回放.mp4', 'def'), '我的回放', 'safeName 去掉 .mp4 后缀');
     eq(safeName('a.TS', 'def'), 'a', 'safeName 去 .TS 后缀（忽略大小写）');
     eq(safeName('', 'def'), 'def', 'safeName 空 → fallback');
@@ -129,6 +133,7 @@ section('parseTimeArg');
     throws(() => parseTimeArg('1::2', '开始'), '冒号连写报错');
     throws(() => parseTimeArg('abc', '开始'), '字母报错');
     throws(() => parseTimeArg('-5', '开始'), '负号报错');
+    throws(() => parseTimeArg('1.5', '开始'), '小数点不再被静默截断为 1 秒');
 }
 
 section('面板拖拽定位 clampPanelPos / posToRightBottom（v2.4.0）');
@@ -575,8 +580,9 @@ section('fetchAndParseM3u8（切片索引）');
     const rBr = await br.parse('https://cdn/x.m3u8');
     eq(rBr.segments[0].byterange, { length: 1000, offset: 0 }, 'BYTERANGE 长度@0');
     eq(rBr.segments[1].byterange, { length: 2000, offset: 1000 }, 'BYTERANGE 续段偏移');
-    eq(rBr.segments[2].byterange, { length: 500, offset: null }, 'BYTERANGE 省略 offset → null');
-    eq(rBr.segments[2].byterange.offset, null, '第三片 offset 确为 null（脚本原样保留）');
+    // v4.1.1: 省略的 offset 在解析期按规范补成「上一条同 URL 分片结束处」的绝对偏移，
+    // 否则预下载并发/贪心重排/主下载传 0 都会把隐式偏移算错.
+    eq(rBr.segments[2].byterange, { length: 500, offset: 3000 }, 'BYTERANGE 省略 offset → 解析期补成上一条末尾 3000');
 
     // --- 异常输入 ---
     const empty = makeParser({ 'https://cdn/x.m3u8': '#EXTM3U\n#EXT-X-VERSION:3\n' });
@@ -966,6 +972,18 @@ section('buildM3u8（导出播放列表）');
     const t9 = buildM3u8(encNoIv).split('\n');
     ok(t9.some((l) => l === '#EXT-X-KEY:METHOD=AES-128,URI="https://cdn/k.bin"'),
         '无 IV 时不写空 IV 参数');
+    // v4.1.1: 密钥轮换 / 切回明文要逐片跟踪，不能只在开头写一个 KEY
+    const encRot = parsed([
+        seg(0, { key: { method: 'AES-128', uri: 'https://cdn/k1.bin', iv: '0x01' } }),
+        seg(1, { key: { method: 'AES-128', uri: 'https://cdn/k2.bin', iv: '0x02' } }),
+        seg(2),
+    ], { encrypted: true });
+    const tEnc = buildM3u8(encRot).split('\n');
+    ok(tEnc.indexOf('#EXT-X-KEY:METHOD=AES-128,URI="https://cdn/k1.bin",IV=0x01') >= 0, '轮换：含第一把 KEY');
+    ok(tEnc.indexOf('#EXT-X-KEY:METHOD=AES-128,URI="https://cdn/k2.bin",IV=0x02') >= 0, '轮换：含第二把 KEY');
+    ok(tEnc.indexOf('#EXT-X-KEY:METHOD=NONE') >= 0, '切回明文时补 METHOD=NONE');
+    ok(tEnc.indexOf('URI="https://cdn/k2.bin"') < tEnc.indexOf('https://cdn/seg1.ts'), '第二把 KEY 在对应切片之前');
+    ok(tEnc.indexOf('#EXT-X-KEY:METHOD=NONE') < tEnc.indexOf('https://cdn/seg2.ts'), 'METHOD=NONE 在明文切片之前');
 
     // --- fMP4：MAP 必须在第一个切片之前 ---
     const f = parsed([seg(0, { map: { url: 'https://cdn/init.mp4' } }), seg(1)],
@@ -974,6 +992,10 @@ section('buildM3u8（导出播放列表）');
     ok(t10.includes('#EXT-X-MAP:URI="https://cdn/init.mp4"'), 'fMP4 含 MAP 标签');
     ok(t10.indexOf('#EXT-X-MAP') < t10.indexOf('#EXTINF:30,'),
         'MAP 出现在第一个 EXTINF 之前（规范要求）', String(t10.indexOf('#EXT-X-MAP')));
+    const fBr = parsed([seg(0)], { fmp4: true,
+        initSegment: { url: 'https://cdn/init.mp4', byterange: '720@0' } });
+    ok(buildM3u8(fBr).split('\n').includes('#EXT-X-MAP:URI="https://cdn/init.mp4",BYTERANGE="720@0"'),
+        'MAP 的 BYTERANGE 原样写回');
 
     // --- BYTERANGE 两种写法 ---
     const br = parsed([
@@ -1269,6 +1291,18 @@ section('智能调度');
         eq(/连不上 aria2/.test(aria2Explain('ECONNREFUSED')), true, 'ECONNREFUSED → 连不上');
         eq(aria2Explain('some other failure'), 'some other failure', '未知错误原样透出');
 
+        // v4.1.1: system.multicall 失败项是顶层 {code,message}，不是 .error；
+        // 旧代码只看 .error 会把失败计成成功.
+        const { aria2BatchOutcome } = loadFns(['aria2BatchOutcome', 'aria2Explain']);
+        eq(aria2BatchOutcome([['gid1'], ['gid2']]), { gids: 2, failed: 0, firstErr: '' },
+            'multicall 成功项 [gid] 计数');
+        const oc = aria2BatchOutcome([['gid1'], { code: 1, message: 'Unauthorized' }, { code: 2, message: 'No such method' }]);
+        eq(oc.gids, 1, '失败项不再被算成成功');
+        eq(oc.failed, 2, '顶层 code/message 计为失败');
+        ok(/密钥不对/.test(oc.firstErr), 'firstErr 取第一条失败原因并翻译');
+        eq(aria2BatchOutcome([{ error: { code: 1, message: 'Unauthorized' } }]).failed, 1,
+            '兼容包一层 .error 的旧格式');
+
         // 分批: 顺序不能变 (concat 靠它), 批大小按 ARIA2_BATCH
         const segs = [];
         for (let i = 0; i < 95; i++) segs.push({ url: 'https://cdn.example/seg' + (i + 1) + '.ts', sequence: i });
@@ -1288,6 +1322,11 @@ section('智能调度');
         eq(flat[50].out, 'seg00050.ts', '第 51 条名对得上');
         // 空 dir / 空 referer / 空 UA 都不写
         const p2 = aria2Plan([{ url: 'https://cdn.example/a.ts' }], '', '', '');
+        // v4.1.1: BYTERANGE 分片给该条 addUri 单独加 Range 头，否则 aria2 拉整个文件
+        const pBr = aria2Plan([{ url: 'https://cdn.example/a.ts', sequence: 0,
+            byterange: { length: 500, offset: 3000 } }], '', '', '');
+        ok(pBr.items[0].options.header.some((h) => h === 'Range: bytes=3000-3499'),
+            'BYTERANGE 分片带 Range 头');
         eq('dir' in p2.items[0].options, false, '空 dir 不写');
         eq('header' in p2.items[0].options, false, '无 header 就不写 header');
         // 跳过没有 url 的条目
@@ -1495,7 +1534,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.1\.0/.test(raw), '@version 已是 4.1.0');
+        ok(/@version\s+4\.1\.1/.test(raw), '@version 已是 4.1.1');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1509,7 +1548,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.1\.0/.test(raw), '@version 已是 4.1.0');
+        ok(/@version\s+4\.1\.1/.test(raw), '@version 已是 4.1.1');
     }
     section('极客风日志标签（v4.1.0）');
     {
@@ -1536,6 +1575,55 @@ section('智能调度');
         ok(raw.indexOf('#dlr-panel.mini .body{width:100%;') >= 0, '收起态 .body 不再单独补间 width');
         ok(raw.indexOf('if (!hasRingRO && !ringRaf && ring.classList.contains(\'on\')) ringAnimLoop();') >= 0,
             '有 ResizeObserver 时不再叠加 rAF 光环同步循环');
+    }
+    section('BUG 修复批次（v4.1.1）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(raw.indexOf('#dlr-panel .body{display:grid;grid-template-rows:1fr;position:relative;z-index:1;width:100%;box-sizing:border-box;') >= 0,
+            '.body 使用 border-box（不再 width:100%+padding 溢出）');
+        ok(raw.indexOf('box-sizing:border-box;width:100%!important;padding:0 8px 8px!important;') >= 0,
+            '内嵌外壳使用 border-box（padding 不再撑破 100% 宽）');
+        ok(raw.indexOf('gen: 0,') >= 0 && raw.indexOf('pre.gen++;') >= 0,
+            '预下载有代际号，重置时递增');
+        ok(raw.indexOf('if (pre.gen !== myGen || pre.stop || !myDatas) return;') >= 0,
+            '旧预下载 worker 不再写入新缓存');
+        ok(raw.indexOf('if (Q.running) Q.cancel = true;') >= 0, '取消按钮设置队列级 Q.cancel');
+        ok(raw.indexOf('if (Q.cancel) {') >= 0 && raw.indexOf('Q.cancel = false;') >= 0,
+            '队列检查并在结束时清 Q.cancel');
+        ok(raw.indexOf("moreB.style.height = 'auto'") < 0 && raw.indexOf('const h = moreB.scrollHeight;') >= 0,
+            '更多设置不再临时改 height:auto 测量');
+        ok(raw.indexOf('COMMON_RES') < 0, '不再列出实际不存在的常用分辨率');
+        ok(raw.indexOf('const cur = resSel.value || lastValidRes;') >= 0 &&
+            raw.indexOf("resSel.value = lastValidRes || '';") >= 0, '保存的分辨率在回填后恢复、取消回到有效值');
+        ok(raw.indexOf("t.tagName === 'SELECT' || t.tagName === 'BUTTON'") >= 0,
+            '全局快捷键忽略 SELECT/BUTTON 焦点');
+        ok(raw.indexOf('segments: clip.segs, encrypted: parsed.encrypted') >= 0,
+            'aria2 推送使用截取后的切片列表');
+        ok(raw.indexOf('const ticks = pts !== null ? pts : Math.round((tsMs || 0) * 90);') >= 0,
+            'parsePes 统一存 90kHz ticks');
+        ok(raw.indexOf('kfs[startIdx].ticks / 90') >= 0, '注入 SPS/PPS 的 PTS 用毫秒，不再错 90 倍');
+        ok(raw.indexOf('pes[12] = ((Math.floor(p / 128) & 0xFE) | 0x01);') >= 0,
+            'PTS 第 4 字节补齐 marker 位');
+        ok(raw.indexOf('if (videoPid < 0 && pusi && p + 4 <= tsBuf.length &&') >= 0,
+            'videoPid 只认视频 PES，不误记 PAT/PMT');
+        ok(raw.indexOf("const tsPos = (kf) => (typeof kf.tsStart === 'number' ? kf.tsStart : kf.byteOffset);") >= 0,
+            'tsStart=0 不再回落 byteOffset');
+        ok(raw.indexOf('const start = seg.byterange.offset || 0;') >= 0 &&
+            raw.indexOf('offset: (rangeUrl === u ? rangeEnd : 0)') >= 0,
+            'BYTERANGE 省略偏移在解析期补全，下载只用绝对偏移');
+        ok(raw.indexOf('const ringRect = () => {') >= 0, '光环按 .body/.expand 并集跟随');
+        ok(raw.indexOf('if (!/^[0-9:]+$/.test(s)) {') >= 0, 'parseTimeArg 拒绝小数点');
+        ok(raw.indexOf('Array.isArray(page) ? page') >= 0, 'fetchAllChat 兼容数组形态 result');
+        ok(raw.indexOf("const filename = (sanitize(title) || 'replay') + '-' + stamp() + '.m3u8';") >= 0,
+            '导出 m3u8 标题为空用 replay 兜底');
+
+        const { buildParamSetTs } = loadFns(['buildParamSetTs']);
+        const pk = buildParamSetTs(new Uint8Array([0x67, 0x01]), new Uint8Array([0x68, 0x02]), 256, 1000);
+        ok(pk.length > 0 && pk[0][0] === 0x47 && (((pk[0][1] & 0x1F) << 8) | pk[0][2]) === 256,
+            '参数集 TS 包 PID 正确');
+        eq(Array.from(pk[0].slice(13, 18)), [0x21, 0x00, 0x05, 0xBF, 0x21],
+            '1000ms → PTS 90000 ticks 且 4 个 marker 位均为 1');
     }
 
 }   // ← 关闭 async function main()

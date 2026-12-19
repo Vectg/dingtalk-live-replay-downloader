@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.1.0
+// @version      4.1.1
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -328,10 +328,14 @@
         for (let p = 0; p < cap; p++) {
             const page = await fetchChatPage(roomId, liveUuid, cursor);
             const batch = chatNormalize(page);
-            const rawList = (page && (page.commentList || page.comments || page.list)) || [];
+            // 数组形态的 result 没有 commentList/comments/list 字段，但内容本身就是列表；
+            // 不特判的话第一页就因 rawList 为空而 break.
+            const rawList = Array.isArray(page) ? page
+                : ((page && (page.commentList || page.comments || page.list)) || []);
             all.push(...batch);
             // 拿不到新的游标就停: 重复游标说明服务端不再给新数据
-            const next = (page && (page.loadMoreId || (page.result && page.result.loadMoreId))) || '';
+            const next = Array.isArray(page) ? ''
+                : ((page && (page.loadMoreId || (page.result && page.result.loadMoreId))) || '');
             if (!rawList.length || !next || next === cursor) break;
             cursor = next;
         }
@@ -343,7 +347,11 @@
     // 空名返回 null（表示「用默认」），不是 'replay'——否则回放标题永远无法回退
     function sanitize(name) {
         let s = String(name || '').replace(/[\\/:*?"<>|\r\n\t]/g, '_').trim();
-        if (s.length > 120) s = s.slice(0, 120);
+        // Windows 不允许文件名以点或空格结尾（标题末尾的 '.' 会让保存失败/被改名）.
+        // 顺便避开 CON/PRN/AUX/NUL/COM1..9/LPT1..9 这些保留设备名.
+        s = s.replace(/[. ]+$/g, '');
+        if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(s)) s = '_' + s;
+        if (s.length > 120) s = s.slice(0, 120).replace(/[. ]+$/g, '');
         return s || null;
     }
     // 语义化版本比较：a>b 返回 1，相等 0，a<b 返回 -1
@@ -705,6 +713,9 @@
         let pendingRes = '';         // #EXT-X-STREAM-INF 的 RESOLUTION
         let segClock = 0;            // 时间轴：当前切片的起始时间（秒）
         let mediaSequence = 0;
+        // BYTERANGE 省略 @offset 时按规范接在上一条同 URL 分片之后；解析期就补成
+        // 绝对偏移，后续并发/预下载/贪心重排才不会各自算错.
+        let rangeEnd = 0, rangeUrl = '';
 
         for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
@@ -726,7 +737,8 @@
             if (line.startsWith('#EXT-X-MAP:')) {
                 const attrs = parseAttributes(line.slice('#EXT-X-MAP:'.length));
                 currentMap = attrs.URI
-                    ? { url: resolveUrl(url, attrs.URI), byterange: attrs.BYTERANGE || '' }
+                    ? { url: resolveUrl(url, attrs.URI), byterange: attrs.BYTERANGE || '',
+                        key: currentKey ? { ...currentKey } : null }
                     : null;
                 continue;
             }
@@ -754,12 +766,18 @@
                     pendingRes = '';
                 } else {
                     const segStart = segClock;
+                    let br = pendingRange;
+                    if (br) {
+                        if (br.offset === null) br = { length: br.length, offset: (rangeUrl === u ? rangeEnd : 0) };
+                        rangeEnd = br.offset + br.length;
+                        rangeUrl = u;
+                    }
                     segments.push({
                         url: u,
                         sequence: mediaSequence + segments.length,
                         key: currentKey ? { ...currentKey } : null,
                         map: currentMap ? { ...currentMap } : null,
-                        byterange: pendingRange,
+                        byterange: br,
                         dur: pendingDur,
                         start: segStart,
                     });
@@ -814,8 +832,8 @@
     // 为什么标「实验性」：依赖视频编码为 H.264 且关键帧信息可从 slice header 读出，
     // 遇到 HEVC/AV1 或 unusual 的流会失败；失败时必须能退回切片对齐.
 
-    // 从一段 TS 数据里提取关键帧的相对时间（毫秒）.
-    // 返回按时间升序的 [{ms, byteOffset}]，byteOffset 是该关键帧 IDR 在 annexB 流里的位置.
+    // 从一段 TS 数据里提取关键帧.
+    // 返回按时间升序的 [{ticks, byteOffset, tsStart, ...}]，ticks 是 90kHz 时间戳.
     function findKeyframes(tsBuf, startMs) {
         // 先做 TS → PES payload 的重组（复用 1.9.0 的思路，但这里要保留时间戳）
         const frames = [];
@@ -828,8 +846,8 @@
         // 否则播放器找不到解码参数，开头几帧直接花掉.
         const paramSets = { sps: null, pps: null };
 
-        for (let off = 0; off + 188 <= tsBuf.length; off++) {
-            if (tsBuf[off] !== 0x47) { off += 186; continue; }
+        for (let off = 0; off + 188 <= tsBuf.length; ) {
+            if (tsBuf[off] !== 0x47) { off++; continue; }
             const pusi = (tsBuf[off + 1] & 0x40) !== 0;
             const pktStart = off;
             const pid = ((tsBuf[off + 1] & 0x1F) << 8) | tsBuf[off + 2];
@@ -848,7 +866,7 @@
                                          (tsBuf[q + 2] << 9) | (tsBuf[q + 3] << 1) |
                                          ((tsBuf[q + 4] >> 7) & 1);
                             const ext = ((tsBuf[q + 4] & 1) << 8) | tsBuf[q + 5];
-                            pcrMs = base * 300 + ext;    // 27MHz → 毫秒
+                            pcrMs = (base * 300 + ext) / 27000;   // 27MHz → 毫秒
                         }
                     }
                     // payload 从 adaptation field 之后开始
@@ -857,9 +875,15 @@
                     p = afStart + 1;
                 }
             }
-            if (afc === 0 || p >= off + 188 || p >= tsBuf.length) { off += 187; continue; }
+            if (afc === 0 || p >= off + 188 || p >= tsBuf.length) { off += 188; continue; }
 
-            if (videoPid < 0 && pusi) videoPid = pid;   // 第一个 PUSI 的 PID 视为视频流
+            // 只在 PES 头确实是视频流(0xE0~0xEF)时认 PID：首个 PUSI 包可能是 PAT/PMT，
+            // 拿它当视频 PID 会让注入的 SPS/PPS 挂到 PID 0 上，解码器直接忽略.
+            if (videoPid < 0 && pusi && p + 4 <= tsBuf.length &&
+                tsBuf[p] === 0 && tsBuf[p + 1] === 0 && tsBuf[p + 2] === 1 &&
+                tsBuf[p + 3] >= 0xE0 && tsBuf[p + 3] <= 0xEF) {
+                videoPid = pid;
+            }
             if (pusi) {
                 if (pesBuf.length) {
                     // 上一包 PES 结束，解析它.baseStart 是它在整条流里的起始偏移，
@@ -871,10 +895,10 @@
                 pesTsStart = pktStart;   // 该 PES 首个 TS 包在整条流里的起点
             }
             for (let i = p; i < off + 188; i++) { pesBuf.push(tsBuf[i]); streamLen++; }
-            off += 187;
+            off += 188;
         }
         if (pesBuf.length) parsePes(pesBuf, pcrMs, frames, baseStart, paramSets, pesTsStart);
-        frames.sort((a, b) => a.ms - b.ms);
+        frames.sort((a, b) => a.ticks - b.ticks);
         frames.paramSets = paramSets;
         // 重新封装参数集时要沿用原视频流的 PID，否则播放器当成另一条流忽略掉
         frames.videoPid = videoPid;
@@ -900,12 +924,14 @@
         let pts = null;
         if (flags2 & 0x80) {          // PTS 存在
             if (ptsAt + 5 > b.length) return;
-            pts = (((b[ptsAt] >> 1) & 0x07) << 30) |
-                  (((b[ptsAt + 1] << 7) | (b[ptsAt + 2] >> 1)) << 15) |
+            // 用乘法拼 33bit：位移会把 bit31 当符号位，超过 ~6.6 小时的 PTS 变负数
+            pts = (((b[ptsAt] >> 1) & 0x07) * 1073741824) +
+                  ((((b[ptsAt + 1] << 7) | (b[ptsAt + 2] >> 1))) * 32768) +
                   (((b[ptsAt + 3] << 7) | (b[ptsAt + 4] >> 1)));
         }
         const p = payloadAt;
-        const ms = pts !== null ? pts : tsMs;
+        // ticks 统一为 90kHz：有 PTS 用 PTS，没有则把 PCR 毫秒换成 90kHz
+        const ticks = pts !== null ? pts : Math.round((tsMs || 0) * 90);
         // 找 IDR：start code + NAL header 的 type 5 (IDR) 或 7 (SPS 前的 SEI)
         let isIdr = false, hasSps = false;
         for (let i = p; i + 4 < b.length; i++) {
@@ -944,9 +970,9 @@
                       (b[p + 3] & 0x1F) === 5)) {
             // byteOffset 必须是相对整条流的绝对位置，否则切片时坐标系对不上
             frames.push({
-                ms: ms,
+                ticks: ticks,
                 byteOffset: (baseStart || 0) + p,
-                tsStart: pesTsStart || 0,     // 该 PES 首个 TS 包在流里的起点
+                tsStart: typeof pesTsStart === 'number' ? pesTsStart : 0,   // 该 PES 首个 TS 包在流里的起点
                 size: b.length - p,
                 isIdr: isIdr,
             });
@@ -969,13 +995,13 @@
         pes[4] = 0; pes[5] = 0;                             // pkt_length = 0
         pes[6] = 0x80; pes[7] = 0x00;                        // PTS 存在，无 DTS
         pes[8] = 0x05;                                      // header_len = 5（只有 PTS）
-        // PTS（33bit，marker bit 置 1）
-        const p = (pcrMs || 0) * 90;
-        pes[9]  = 0x21 | (((p >> 29) & 0x0E) | 0x00);
-        pes[10] = ((p >> 22) & 0xFF);
-        pes[11] = (((p >> 14) & 0xFE) | 0x01);
-        pes[12] = ((p >> 7) & 0xFE);
-        pes[13] = ((p << 1) & 0xFE) | 0x01;
+        // PTS（33bit，marker bit 置 1）；用乘除/取模避免 32 位位移溢出
+        const p = Math.round((pcrMs || 0) * 90) % 8589934592;
+        pes[9]  = 0x21 | ((Math.floor(p / 1073741824) & 0x07) << 1);
+        pes[10] = Math.floor(p / 4194304) & 0xFF;
+        pes[11] = ((Math.floor(p / 16384) & 0xFE) | 0x01);
+        pes[12] = ((Math.floor(p / 128) & 0xFE) | 0x01);
+        pes[13] = ((p & 0x7F) << 1) | 0x01;
         pes.set(payload, 14);
 
         // 按 184 字节有效载荷切成 TS 包
@@ -1016,12 +1042,12 @@
         // 传入的 datas 往往只是「截取区间内的切片」，不是完整回放——它的第一个
         // 关键帧并不对应回放 0 秒. 必须用切片自身的起始时间做基准：
         //   datas 里第 0 片的回放起始 = segStarts[0]（秒）
-        //   该片第一个关键帧的 PTS = kfs[0].ms
-        //   → 关键帧 k 的回放时间 = segStarts[0] + (k.ms - kfs[0].ms)/90000
-        const baseMs = kfs[0].ms;
+        //   该片第一个关键帧的 PTS = kfs[0].ticks（90kHz）
+        //   → 关键帧 k 的回放时间 = segStarts[0] + (k.ticks - kfs[0].ticks)/90000
+        const baseTicks = kfs[0].ticks;
         const segStart0 = (segStarts && segStarts.length && typeof segStarts[0] === 'number')
             ? segStarts[0] : 0;
-        const kfSec = kfs.map((k) => segStart0 + (k.ms - baseMs) / 90000);
+        const kfSec = kfs.map((k) => segStart0 + (k.ticks - baseTicks) / 90000);
 
         // 起点：最后一个 <= fromMs 的关键帧；没有就用第一个
         let startIdx = 0;
@@ -1050,9 +1076,11 @@
         };
         // 用 tsStart（该关键帧所在 TS 包的起点），不是 PES 内偏移——
         // 否则切出来的开头不是包边界，解复用器一上来就对不齐.
-        let startByte = alignToTs(kfs[startIdx].tsStart || kfs[startIdx].byteOffset);
+        // tsStart 可能合法地为 0（第一包就是关键帧），不能写 || 回落 byteOffset.
+        const tsPos = (kf) => (typeof kf.tsStart === 'number' ? kf.tsStart : kf.byteOffset);
+        let startByte = alignToTs(tsPos(kfs[startIdx]));
         let endByte = (endIdx + 1 < kfs.length)
-            ? (kfs[endIdx + 1].tsStart || kfs[endIdx + 1].byteOffset)
+            ? tsPos(kfs[endIdx + 1])
             : all.length;
         endByte = alignToTs(endByte);
         if (endByte < startByte) endByte = all.length;
@@ -1068,7 +1096,8 @@
         let injected = false;
         if (ps.sps && ps.pps) {
             const vidPid = kfs.videoPid != null ? kfs.videoPid : 256;
-            const pkts = buildParamSetTs(ps.sps, ps.pps, vidPid, kfs[startIdx].ms);
+            // buildParamSetTs 需要毫秒（内部 ×90 还原成 90kHz）；ticks/90 才是毫秒
+            const pkts = buildParamSetTs(ps.sps, ps.pps, vidPid, kfs[startIdx].ticks / 90);
             const headLen = pkts.length * 188;
             const head = new Uint8Array(headLen);
             pkts.forEach((pk, i) => head.set(pk, i * 188));
@@ -1231,7 +1260,7 @@
         s = s.replace(/[\s\u200b\u200c\u200d\ufeff]/g, '');
         if (!s) return null;
         const who = label || '时间';
-        if (!/^[0-9:.]+$/.test(s)) {
+        if (!/^[0-9:]+$/.test(s)) {
             throw new Error(who + '含非法字符, 只接受数字与冒号 (例: 12:34 或 1:02:03), 收到:' + v);
         }
         const p = s.split(':');
@@ -1396,18 +1425,24 @@
         const maxDur = segs.reduce((m, s) => Math.max(m, s.dur || 0), 0);
         L.push('#EXT-X-TARGETDURATION:' + Math.max(1, Math.ceil(maxDur)));
         if (segs.length) L.push('#EXT-X-MEDIA-SEQUENCE:' + (segs[0].sequence || 0));
-        if (parsed.encrypted) {
-            // 带密钥声明才能让播放器自己解密；IV 沿用 m3u8 里的原文
-            const k = segs.find((s) => s.key && s.key.method === 'AES-128');
-            if (k) {
-                L.push('#EXT-X-KEY:METHOD=AES-128,URI="' + k.key.uri + '"' +
-                    (k.key.iv ? ',IV=' + k.key.iv : ''));
-            }
-        }
         if (parsed.initSegment) {
-            L.push('#EXT-X-MAP:URI="' + parsed.initSegment.url + '"');
+            L.push('#EXT-X-MAP:URI="' + parsed.initSegment.url + '"' +
+                (parsed.initSegment.byterange ? ',BYTERANGE="' + parsed.initSegment.byterange + '"' : ''));
         }
+        // 按切片逐个跟踪 KEY：支持密钥轮换 / 每片不同 IV；切回明文时补 METHOD=NONE
+        let lastKeySig = null;
         for (const s of segs) {
+            const k = (s.key && s.key.method === 'AES-128') ? s.key : null;
+            const sig = k ? (k.uri + '|' + (k.iv || '')) : '';
+            if (sig !== lastKeySig) {
+                if (k) {
+                    L.push('#EXT-X-KEY:METHOD=AES-128,URI="' + k.uri + '"' +
+                        (k.iv ? ',IV=' + k.iv : ''));
+                } else if (lastKeySig) {
+                    L.push('#EXT-X-KEY:METHOD=NONE');
+                }
+                lastKeySig = sig;
+            }
             const dur = (s.dur || 0).toFixed(3).replace(/\.?0+$/, '');
             L.push('#EXTINF:' + dur + ',');
             if (s.byterange && s.byterange.length) {
@@ -1496,18 +1531,18 @@
         const dec = await crypto.subtle.decrypt({ name: 'AES-CBC', iv }, cryptoKey, buffer);
         return new Uint8Array(dec);
     }
-    async function downloadSegment(seg, keyCache, prevEnd) {
-        // #EXT-X-BYTERANGE：同一 URL 分段拉取，用 Range 头指定字节区间
+    async function downloadSegment(seg, keyCache) {
+        // #EXT-X-BYTERANGE：解析期已把省略的 offset 补成绝对偏移，并发/重排都安全
         let headers = null;
         if (seg.byterange) {
-            const start = seg.byterange.offset === null ? (prevEnd || 0) : seg.byterange.offset;
+            const start = seg.byterange.offset || 0;
             const end = start + seg.byterange.length - 1;
             headers = { Range: 'bytes=' + start + '-' + end };
         }
         const r = await gmx({ url: seg.url, headers, binary: true });
         let bytes = new Uint8Array(r.response);
         const consumedEnd = seg.byterange
-            ? (seg.byterange.offset === null ? (prevEnd || 0) : seg.byterange.offset) + seg.byterange.length
+            ? (seg.byterange.offset || 0) + seg.byterange.length
             : null;
 
         if (seg.key && seg.key.method === 'AES-128') {
@@ -1561,7 +1596,7 @@
            动画整周期正好走完一圈，不会像写死 -400 那样在高周长面板上
            看起来「走得很快」或「几乎不动」. */
         @keyframes dlrRingDash{from{stroke-dashoffset:0}to{stroke-dashoffset:calc(-1 * var(--ring-perim, 900px))}}
-        #dlr-panel .body{display:grid;grid-template-rows:1fr;position:relative;z-index:1;width:100%;overflow:hidden;
+        #dlr-panel .body{display:grid;grid-template-rows:1fr;position:relative;z-index:1;width:100%;box-sizing:border-box;overflow:hidden;
             background:#16181d;color:#d7d9de;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
             border:1px solid #2a2e37;border-radius:12px;
             box-shadow:0 10px 30px rgba(0,0,0,.45),0 0 0 1px rgba(255,255,255,.03);
@@ -1655,7 +1690,7 @@
            几何全交给 CSS —— 不用 JS 追 (v3.0.9 教训). 页签固定在上方永不被遮挡,
            内容区 flex 自行让位且照常滚动; 收起(.mini)后只剩横条, 空间全部还给互动. */
         #dlr-panel.docked{position:relative!important;inset:auto!important;
-            width:100%!important;padding:0 8px 8px!important;margin:0;z-index:5;
+            box-sizing:border-box;width:100%!important;padding:0 8px 8px!important;margin:0;z-index:5;
             max-height:none;transition:none}
         #dlr-panel.docked .drag{cursor:default}
         /* v3.3.1: 内容紧凑后给滚动区更多高度 —— 侧栏列高 632px, 页签条 50px,
@@ -2122,6 +2157,25 @@
         if (/ECONNREFUSED|连接|reach|Failed to fetch/i.test(m)) return '连不上 aria2 — 确认它已启动且 RPC 端口/主机填对';
         return m;
     }
+    // system.multicall 的结果项：成功是 [gid]（数组），失败是顶层 {code, message}
+    // （部分代理/旧版可能包一层 .error）. 不能只看 res[k].error——那会把失败当成功.
+    function aria2BatchOutcome(res) {
+        let gids = 0, failed = 0, firstErr = '';
+        const list = Array.isArray(res) ? res : [];
+        for (let k = 0; k < list.length; k++) {
+            const r = list[k];
+            const isErr = r && typeof r === 'object' && !Array.isArray(r) &&
+                (r.error || r.code !== undefined || r.message !== undefined);
+            if (isErr) {
+                const eo = (r.error && typeof r.error === 'object') ? r.error : r;
+                failed++;
+                if (!firstErr) firstErr = aria2Explain(eo.message || ('code ' + eo.code));
+            } else {
+                gids++;
+            }
+        }
+        return { gids, failed, firstErr };
+    }
     // ---------- aria2 RPC 传输层 (v3.3.0, 实验性) ----------
     // 只发 POST 到 /jsonrpc (实测 GET 一律 Invalid Request).gmx 会把非 2xx 当失败抛错,
     // 这里不用它 —— RPC 的错误在 200 的 JSON body 里 (error.code/message), 走 gmx 会丢上下文.
@@ -2166,10 +2220,18 @@
         for (let i = 0; i < segments.length; i++) {
             const s = segments[i];
             if (!s || !s.url) continue;
+            const name = aria2SegName(s, i);
+            const hdrs = headers.slice();
+            // BYTERANGE 分片：给该条 addUri 单独加 Range 头，否则 aria2 会把整个文件
+            // 拉下来并写成同一个 seg 文件，内容完全不对.
+            if (s.byterange && s.byterange.length) {
+                const start = s.byterange.offset || 0;
+                hdrs.push('Range: bytes=' + start + '-' + (start + s.byterange.length - 1));
+            }
             items.push({
                 url: s.url,
-                out: aria2SegName(s, i),
-                options: aria2Options(aria2SegName(s, i), dir, headers),
+                out: name,
+                options: aria2Options(name, dir, hdrs),
             });
         }
         const batches = [];
@@ -2210,14 +2272,18 @@
         let gids = 0, failed = 0, firstErr = '';
         for (let b = 0; b < plan.batches.length; b++) {
             const payload = aria2BuildBatch(String(b + 1), plan.batches[b], opts.secret);
-            const body = await aria2Rpc(opts.cfg, payload, 30000);
-            const res = (body.result || []);
-            for (let k = 0; k < res.length; k++) {
-                if (res[k] && res[k].error) {
-                    failed++;
-                    if (!firstErr) firstErr = aria2Explain(res[k].error.message || ('code ' + res[k].error.code));
-                } else gids++;
+            let body;
+            try {
+                body = await aria2Rpc(opts.cfg, payload, 30000);
+            } catch (e) {
+                // 单批 RPC 失败（连不上/超时/整批拒绝）：记入失败数，别让前几批成果白丢
+                failed += plan.batches[b].length;
+                if (!firstErr) firstErr = aria2Explain(e && e.message ? e.message : String(e));
+                continue;
             }
+            const out = aria2BatchOutcome(body.result);
+            gids += out.gids; failed += out.failed;
+            if (!firstErr && out.firstErr) firstErr = out.firstErr;
         }
         return { ok: gids > 0, total: plan.items.length, gids: gids, failed: failed,
                  firstErr: firstErr, batches: plan.batches.length,
@@ -2312,6 +2378,7 @@
         total: 0,         // 总片数
         stop: false,      // 用户点中断 / 开始正式下载时置 true
         running: false,
+        gen: 0,           // 每次重置递增；旧 worker 发现代际不符立刻退出，不能写新缓存
     };
     const preEnabled = () => {
         try {
@@ -2320,6 +2387,7 @@
         } catch (e) { return true; }
     };
     const preReset = (key, n) => {
+        pre.gen++;
         pre.key = key; pre.datas = new Array(n).fill(null);
         pre.want = 0; pre.bytes = 0; pre.total = n; pre.stop = false; pre.running = false;
     };
@@ -2542,19 +2610,38 @@
 
     // TS → PES payload → Annex B，收集 type=7(SPS) 候选（b 指向 NAL header）
     function findSpsCandidates(buf) {
-        const pes = [];
-        for (let off = 0; off + 188 <= buf.length; off++) {
-            if (buf[off] !== 0x47) continue;
+        // 先找视频 PID：只认 PES 头为 0xE0~0xEF 的包，不能把音频/PMT 的负载混进来
+        let videoPid = -1;
+        for (let off = 0; off + 188 <= buf.length; ) {
+            if (buf[off] !== 0x47) { off++; continue; }
             const pusi = (buf[off + 1] & 0x40) !== 0;
+            const pid = ((buf[off + 1] & 0x1F) << 8) | buf[off + 2];
             const afc = (buf[off + 3] >> 4) & 0x3;
             let payload = off + 4;
             if (afc === 2 || afc === 3) payload = off + 5 + buf[off + 4];
-            if (afc === 0 || payload >= off + 188) { off += 187; continue; }
-            if (pusi) pes.push(-1);
-            for (let i = payload; i < off + 188; i++) pes.push(buf[i]);
-            off += 187;
+            if (afc !== 0 && payload + 3 < off + 188 && payload + 3 < buf.length &&
+                pusi && buf[payload] === 0 && buf[payload + 1] === 0 && buf[payload + 2] === 1 &&
+                buf[payload + 3] >= 0xE0 && buf[payload + 3] <= 0xEF) {
+                videoPid = pid;
+                break;
+            }
+            off += 188;
         }
-        const p = Uint8Array.from(pes.filter((x) => x >= 0));
+        if (videoPid < 0) return [];
+        const pes = [];
+        for (let off = 0; off + 188 <= buf.length; ) {
+            if (buf[off] !== 0x47) { off++; continue; }
+            const pid = ((buf[off + 1] & 0x1F) << 8) | buf[off + 2];
+            const afc = (buf[off + 3] >> 4) & 0x3;
+            let payload = off + 4;
+            if (afc === 2 || afc === 3) payload = off + 5 + buf[off + 4];
+            if (pid === videoPid && afc !== 0 && payload < off + 188 && payload < buf.length) {
+                const end = Math.min(off + 188, buf.length);
+                for (let i = payload; i < end; i++) pes.push(buf[i]);
+            }
+            off += 188;
+        }
+        const p = Uint8Array.from(pes);
         let s = -1;
         for (let i = 0; i + 4 < p.length; i++) {
             if (p[i] === 0 && p[i + 1] === 0 && p[i + 2] === 1 && p[i + 3] >= 0xE0 && p[i + 3] <= 0xEF) {
@@ -2584,7 +2671,10 @@
     async function probeResolution(segUrl) {
         const r = await gmx({ url: segUrl, binary: true, headers: { Range: 'bytes=0-65535' } });
         const buf = new Uint8Array(r.response);
-        if (buf[0] !== 0x47) return null;           // 非 TS（fMP4 等）不探测
+        // 真实切片可能带 ID3/填充前缀：在首 188 字节内找同步字节，不要求 buf[0] === 0x47
+        let sync = 0;
+        while (sync < 188 && sync < buf.length && buf[sync] !== 0x47) sync++;
+        if (sync >= buf.length) return null;           // 非 TS（fMP4 等）不探测
         for (const nal of findSpsCandidates(buf)) {
             try {
                 if (nal[0] === 0x67) return parseSpsToDims(nal);
@@ -2698,33 +2788,35 @@
         if (!preEnabled() || !parsed || !parsed.segments || !parsed.segments.length) return;
         // fMP4 的 init 段与分片要按序取，弱并发下按顺序取即可，无需贪心调度
         const key = roomId + '|' + liveUuid + '|' + (wantRes || '');
-        if (pre.key === key && pre.running) return;          // 已在跑
+        if (pre.key === key && pre.running && !pre.stop) return;   // 已在跑（被 stop 的不算）
         if (pre.key === key && pre.want >= pre.total) return; // 已下完
         preReset(key, parsed.segments.length);
+        const myGen = pre.gen;
+        const myDatas = pre.datas;
         pre.running = true;
         const segs = parsed.segments;
         const keyCache = {};
-        let prevEnd = null;
         appendLog('   [pre] 开始后台预下载 ' + segs.length + ' 个切片（可随时中断, 不影响稍后正式下载）');
         let next = 0, failed = 0;
         const worker = async () => {
             for (;;) {
-                if (pre.stop) return;
+                if (pre.stop || pre.gen !== myGen) return;
                 const i = next++;
                 if (i >= segs.length) return;
                 try {
-                    const r = await downloadSegment(segs[i], keyCache, prevEnd);
-                    prevEnd = r.end;
-                    if (!pre.datas || pre.stop) return;
-                    pre.datas[i] = r.bytes;
+                    const r = await downloadSegment(segs[i], keyCache);
+                    // 等待期间若换了分辨率 / 被重置，旧 worker 不能再写新缓存
+                    if (pre.gen !== myGen || pre.stop || !myDatas) return;
+                    myDatas[i] = r.bytes;
                     pre.want++; pre.bytes += r.bytes.length;
                 } catch (e) {
                     // 单片失败不终止预下载：正式下载时它会被正常重试
-                    failed++;
+                    if (pre.gen === myGen) failed++;
                 }
             }
         };
         try { await Promise.all([worker(), worker()]); } catch (e) { }
+        if (pre.gen !== myGen) return;   // 已被新一轮预下载取代，别碰新状态
         pre.running = false;
         if (pre.stop) {
             appendLog('   [stop] 后台预下载已中断（已完成 ' + pre.want + '/' + pre.total + ' 片）');
@@ -2825,6 +2917,7 @@
         items: [],        // {id, roomId, liveUuid, opts, title}
         running: false,   // 队列调度器是否在跑
         current: -1,      // 当前执行中的下标
+        cancel: false,    // 队列级中断：run() 的 finally 会清 DL.cancel，队列必须自己记
     };
     let queueSeq = 0;
     // run() 内部 catch 掉所有异常并写状态栏，不向外抛——队列调度器无法靠
@@ -2934,7 +3027,7 @@
                 const arCfg = aria2Config();   // 模块级读取器
                 progressSet(P.prep, '交给 aria2');
                 const r = await aria2PushAll({
-                    segments: parsed.segments, encrypted: parsed.encrypted, fmp4: parsed.fmp4,
+                    segments: clip.segs, encrypted: parsed.encrypted, fmp4: parsed.fmp4,
                     dir: arCfg.dir, referer: REFERER, ua: navigator.userAgent || '',
                     secret: arCfg.secret, cfg: arCfg,
                 });
@@ -2989,13 +3082,13 @@
             // 先吃后台预下载：正式下载一开始就让预下载停下，避免两边同时拉同一片
             pre.stop = true;
             const preKey = roomId + '|' + liveUuid + '|' + (opts.res || '');
-            // 只有「未设截取」时才整段命中——预下载下的是完整回放的片子，
-            // 带区间裁剪时切片下标对不上，不能直接复用.
-            if (!clip.range) {
+            // 未设截取时整段命中；帧级截取虽然带区间，但 segs 仍是完整列表，也能复用预下载缓存.
+            // 带区间裁剪（切片对齐）时切片下标对不上，不能直接复用.
+            if (!clip.range || frameClipUsable) {
                 const hit = preTake(preKey);
                 if (hit && hit.count) {
                     for (let i = 0; i < Math.min(hit.datas.length, segs.length); i++) {
-                        if (hit.datas[i]) { datas[i] = hit.datas[i]; resumed++; resumedBytes += datas[i].length; }
+                        if (hit.datas[i] && !datas[i]) { datas[i] = hit.datas[i]; resumed++; resumedBytes += datas[i].length; }
                     }
                     if (resumed) {
                         appendLog('   [cache] 命中后台预下载，已就绪 ' + resumed + '/' + segs.length +
@@ -3006,7 +3099,7 @@
             if (partial && partial.key === dlKey &&
                 partial.datas && partial.datas.length === segs.length) {
                 for (let i = 0; i < segs.length; i++) {
-                    if (partial.datas[i]) { datas[i] = partial.datas[i]; resumed++; resumedBytes += datas[i].length; }
+                    if (partial.datas[i] && !datas[i]) { datas[i] = partial.datas[i]; resumed++; resumedBytes += datas[i].length; }
                 }
                 if (resumed) {
                     appendLog('   [cache] 命中断点缓存, 已恢复 ' + resumed + '/' + segs.length + ' 个切片');
@@ -3023,7 +3116,7 @@
                     if (saved && saved.key === dlKey &&
                         saved.datas && saved.datas.length === segs.length) {
                         for (let i = 0; i < segs.length; i++) {
-                            if (saved.datas[i]) { datas[i] = saved.datas[i]; resumed++; resumedBytes += datas[i].length; }
+                            if (saved.datas[i] && !datas[i]) { datas[i] = saved.datas[i]; resumed++; resumedBytes += datas[i].length; }
                         }
                         if (resumed) {
                             partial = { key: dlKey, datas: datas.slice() };
@@ -3055,7 +3148,7 @@
                     lastTickT = now; lastTickBytes = gotBytes;
                 }
                 const remain = segs.length - done;
-                const avg = done ? gotBytes / (done - resumed) || 0 : 0;
+                const avg = (done - resumed) > 0 ? (gotBytes / (done - resumed)) : 0;
                 const eta = (speedBps > 0 && avg > 0) ? Math.round((avg * remain) / speedBps) : null;
                 let label = '切片 ' + done + '/' + segs.length;
                 if (estTotal) label += ' · ' + fmtBytes(haveBytes) + '/' + fmtBytes(estTotal);
@@ -3129,7 +3222,7 @@
                         while (DL.pause && !DL.cancel) await new Promise((r) => setTimeout(r, 120));
                         if (DL.cancel) { active--; return; }
                         try {
-                            const got = await downloadSegment(seg, keyCache, 0);
+                            const got = await downloadSegment(seg, keyCache);
                             datas[i] = got.bytes;
                             gotBytes += got.bytes.length;
                             haveBytes += got.bytes.length;
@@ -3270,7 +3363,20 @@
             if (parsed.fmp4) {
                 try {
                     if (!parsed.initSegment) throw new Error('缺少 #EXT-X-MAP 初始化段地址');
-                    const init = await getBinary(parsed.initSegment.url, null);
+                    let initHeaders = null;
+                    const mr = parsed.initSegment.byterange
+                        ? /^(\d+)(?:@(\d+))?$/.exec(String(parsed.initSegment.byterange).trim()) : null;
+                    if (mr) {
+                        const rlen = parseInt(mr[1], 10), roff = mr[2] ? parseInt(mr[2], 10) : 0;
+                        initHeaders = { Range: 'bytes=' + roff + '-' + (roff + rlen - 1) };
+                    }
+                    let init = await getBinary(parsed.initSegment.url, null, initHeaders);
+                    // EXT-X-MAP 之前若声明了 AES-128，初始化段同样需要解密
+                    const ik = parsed.initSegment.key;
+                    if (ik && ik.method === 'AES-128') {
+                        const kb = await getKeyBytes(ik, new Map());
+                        init = await aesDecrypt(init, kb, keyIv(ik.iv, parsed.segments[0] ? parsed.segments[0].sequence : 0));
+                    }
                     // 同样可能带 0xFFFFFFFF duration，一并修补
                     const fixed = fixMp4Duration(mergeBuffers([init, ...outParts]));
                     blob = new Blob([fixed], { type: 'video/mp4' });
@@ -3369,15 +3475,27 @@
         //
         // 例外：收缩成横条时 .body 被压成 0 高（grid-template-rows:0fr），
         // 那时可见的是 .expand 横条，要改用它.
-        const ringTarget = () => {
-            const b = panel.querySelector('.body');
-            if (b && b.getBoundingClientRect().height > 1) return b;
-            const ex = panel.querySelector('.expand');
-            if (ex && ex.getBoundingClientRect().height > 1) return ex;
-            return panel;
+        // 收起/展开过渡中 .body 在缩、.expand 在长：取两者的并集外框，光环平滑跟随；
+        // 只取单个元素会在 .body 高度跨过 1px 时突然跳到横条上，产生一次跳动.
+        const ringRect = () => {
+            const rs = [];
+            ['.body', '.expand'].forEach((sel) => {
+                const el = panel.querySelector(sel);
+                if (!el) return;
+                const r = el.getBoundingClientRect();
+                if (r.width > 1 && r.height > 1) rs.push(r);
+            });
+            if (!rs.length) return panel.getBoundingClientRect();
+            let left = rs[0].left, top = rs[0].top, right = rs[0].left + rs[0].width, bottom = rs[0].top + rs[0].height;
+            for (let i = 1; i < rs.length; i++) {
+                left = Math.min(left, rs[i].left); top = Math.min(top, rs[i].top);
+                right = Math.max(right, rs[i].left + rs[i].width);
+                bottom = Math.max(bottom, rs[i].top + rs[i].height);
+            }
+            return { left, top, width: right - left, height: bottom - top };
         };
         const syncRing = () => {
-            const r = ringTarget().getBoundingClientRect();
+            const r = ringRect();
             const W = r.width + 6, H = r.height + 6;
             ring.style.left = (r.left - 3) + 'px';
             ring.style.top = (r.top - 3) + 'px';
@@ -3500,25 +3618,15 @@
         const setMore = (open) => {
             moreT.setAttribute('aria-expanded', open ? 'true' : 'false');
             moreB.classList.toggle('open', open);
-            // 展开高度按内容实测后写内联 style. 内联优先级高于样式表，不依赖
-            // CSS 特异性计算（展开值被收起值压住是这个坑的教训）.
-            //
-            // 关键：不能在收起状态下直接读 scrollHeight——此时容器 height:0 +
-            // overflow:hidden，内容被压扁，scrollHeight 恒为 0，于是永远写不进
-            // 高度，展开动画也就不发生. 先把约束临时解除再量，量完恢复.
+            // 展开高度直接读 scrollHeight 一次写入. 旧实现先写 420px 再 setTimeout
+            // 改成 height:auto 测量、恢复、写回——过渡途中改 height 会取消/重启 260ms
+            // 过渡，表现为「更多设置」展开先闪一下/卡一下；快速开关时旧定时器还会把
+            // 高度写回去留下空白占位. overflow:hidden 且 height:0 时 scrollHeight
+            // 同样返回内容高度，不需要临时改成 auto.
             moreB.style.opacity = open ? '1' : '0';
             if (open) {
-                // 先给兜底高度保证「立刻能看到东西」，再异步量真实高度修正.
-                // 不能只靠 scrollHeight：字体未加载 / 内容尚未布局时会量到 0，
-                // if (h > 0) 一旦不成立高度就永远写不进去，展开后是空白一片.
-                moreB.style.height = FALLBACK_H + 'px';
-                setTimeout(() => {
-                    const prev = moreB.style.height;
-                    moreB.style.height = 'auto';
-                    const h = moreB.scrollHeight;
-                    moreB.style.height = prev;
-                    if (h > 0) moreB.style.height = h + 'px';
-                }, 0);
+                const h = moreB.scrollHeight;
+                moreB.style.height = (h > 0 ? h : FALLBACK_H) + 'px';
             } else {
                 moreB.style.height = '0px';
             }
@@ -3613,21 +3721,13 @@
 
         // 分辨率：默认自动（原始=最高带宽）；预取后回填各档位，切换即重新预取
         const resSel = $('dlr-res');
-        // 上一次的有效选择：用户点「自定义…」后取消/输错时要回到这里，而不是留下哨兵值
+        // 上次保存的分辨率：此刻下拉里只有「自动」一个 option，直接写 value 无效，
+        // 必须等 fillResOptions 把真实档位填进去后再恢复；同时它也是自定义取消时的回退值.
         let lastValidRes = '';
-        try { const rv = GM_getValue('dlr_res'); if (rv) resSel.value = rv; } catch (e) { }
-        // 常用档位：按宽度降序，实际只显示「不超过原始分辨率」的那些.
-        // 播放列表里常常没有对应档位，所以这里只是快捷入口——最终仍由
-        // pickResVariant 挑最接近的真实档位.
-        const COMMON_RES = [
-            { w: 3840, h: 2160 }, { w: 2560, h: 1440 }, { w: 1920, h: 1080 },
-            { w: 1600, h: 900 }, { w: 1280, h: 720 }, { w: 960, h: 540 },
-            { w: 854, h: 480 }, { w: 640, h: 360 }, { w: 480, h: 270 },
-        ];
+        try { const rv = GM_getValue('dlr_res'); if (rv) lastValidRes = String(rv); } catch (e) { }
         const fillResOptions = (variants, resInfo) => {
             if (!resSel) return;
-            const ow = resInfo ? resInfo.width : 0, oh = resInfo ? resInfo.height : 0;
-            const cur = resSel.value;
+            const cur = resSel.value || lastValidRes;
             const autoText = resInfo
                 ? '自动 (原始分辨率 ' + resInfo.width + '×' + resInfo.height + ')'
                 : '自动 (原始分辨率)';
@@ -3639,22 +3739,16 @@
             };
             addOpt('', autoText);
 
-            // 播放列表声明的档位（最准确，带码率）
+            // 只列播放列表里真实存在的档位；单码率 TS 没有别的档位，不能摆出
+            // 960x540/640x360 这类实际下不到的「假选项」.
             const declared = (variants || []).filter((v) => v.res);
             declared.forEach((v) => {
                 addOpt(v.res, v.res + ' · ' + Math.round(v.bandwidth / 1000) + ' kbps');
             });
-            // 常用档位里还没出现过的（≤ 原始分辨率）也列出来，方便一键降档
-            COMMON_RES.forEach((c) => {
-                const key = c.w + 'x' + c.h;
-                if (declared.some((v) => v.res === key)) return;
-                if (ow && oh && (c.w > ow || c.h > oh)) return;   // 比原始还大，不列
-                if (!ow && !oh) return;                            // 未知原始分辨率时不猜
-                addOpt(key, key + (declared.length ? ' (按最接近档位)' : ''));
-            });
-            // 自定义入口永远在最后
-            addOpt(CUSTOM_RES, '自定义... (手动输入宽×高)');
-            resSel.value = cur;   // 保留用户选择（不存在则回落"自动"）
+            if (declared.length) addOpt(CUSTOM_RES, '自定义... (手动输入宽×高)');
+            resSel.value = cur;   // 恢复保存值/当前值（不存在则回落"自动"）
+            if (resSel.value !== cur) resSel.value = '';
+            lastValidRes = resSel.value;
         };
         resSel.addEventListener('change', () => {
             // 「自定义…」不直接用：弹输入框，校验后换成真实档位值存回去.
@@ -3669,7 +3763,7 @@
                         '例如 1280x720', cur);
                 } catch (e) { typed = null; }
                 if (!typed) {          // 取消 → 回到之前的有效值
-                    resSel.value = lastValidRes;
+                    resSel.value = lastValidRes || '';
                     return;
                 }
                 let normalized;
@@ -3677,7 +3771,7 @@
                     normalized = parseResInput(typed);
                 } catch (e) {
                     setStatus('[err] ' + e.message, true);
-                    resSel.value = lastValidRes;
+                    resSel.value = lastValidRes || '';
                     return;
                 }
                 // 解析成播放列表里真实存在的档位；没有则如实说明并回落自动
@@ -3688,6 +3782,7 @@
                 if (!hit) {
                     setStatus('[warn] 没有不超过原始分辨率且接近 ' + normalized + ' 的档位, 已回到"自动"', true);
                     resSel.value = '';
+                    lastValidRes = '';
                     try { GM_setValue('dlr_res', ''); } catch (e) { }
                     return;
                 }
@@ -3958,6 +4053,11 @@
                 try { GM_setValue('dlr_mini_def', miniDef.value); } catch (e) { }
             }
             applyMini();
+            // 收起/展开后宽度变了，若面板被拖过需按新宽度重新钳制（防止展开后跑出右缘）.
+            // lastPos/applyPos 在本函数之后才初始化，但 setMini 只在事件回调里调用，运行时已就绪.
+            if (lastPos && !panel.classList.contains('docked')) {
+                try { applyPos(lastPos.x, lastPos.y); } catch (e) { }
+            }
             // 光环跟随面板尺寸/圆角变化（收缩时 rx 要变大成药丸）
             if (typeof syncRing === 'function') syncRing();
             };
@@ -3998,8 +4098,10 @@
         const cancelBtn = $('dlr-cancel');
         cancelBtn && cancelBtn.addEventListener('click', () => {
             pre.stop = true;                 // 正式下载中断时，后台预下载也一并停掉
+            if (Q.running) Q.cancel = true;  // 队列中：run() 结束后由队列调度器统一收尾
             if (!DL.running) {
-                appendLog('[stop] 已中断后台预下载');
+                if (Q.running) setStatus('[stop] 正在停止队列...');
+                else appendLog('[stop] 已中断后台预下载');
                 return;
             }
             DL.cancel = true;
@@ -4081,7 +4183,7 @@
             try {
                 const title = (prepCache.model && prepCache.model.title) || 'replay';
                 const text = buildM3u8(prepCache.parsed, title);
-                const filename = sanitize(title) + '-' + stamp() + '.m3u8';
+                const filename = (sanitize(title) || 'replay') + '-' + stamp() + '.m3u8';
                 // 不加 BOM：m3u8 要给 ffmpeg / VLC 读，BOM 会让部分解析器把首行当成标签名
                 const blob = new Blob([text], { type: 'application/vnd.apple.mpegurl;charset=utf-8' });
                 await downloadBlob(blob, filename);
@@ -4253,7 +4355,10 @@
         const applyPos = (x, y) => {
             if (panel.classList.contains('docked')) return;   // 内嵌态几何归 CSS, 拖拽/resize 不写位置
             const r = panel.getBoundingClientRect();
-            const p = posToRightBottom(x, y, r.width, r.height, window.innerWidth, window.innerHeight);
+            // 收起态(230px)与展开态(424px 外壳)宽度不同：钳制必须按目标状态宽度算，
+            // 否则收起态拖到右缘再展开，右侧会直接跑出视口.
+            const targetW = panel.classList.contains('mini') ? 230 : 424;
+            const p = posToRightBottom(x, y, targetW, r.height, window.innerWidth, window.innerHeight);
             panel.style.left = p.left;
             panel.style.top = p.top;
             // v3.2.1: right/bottom 写 'auto' 而不是像素值 —— top+bottom 同时存在会把
@@ -4563,7 +4668,10 @@
         // 输入框、textarea、可编辑区里不拦截——用户正在打字不能被抢键.
         // 用 DL.running 而不是看按钮显隐来判断状态：面板收起时 dlr-ctl 不可见，
         // 但下载确实在跑——只看显隐会让空格在收起状态下误触发「开始下载」.
-        const typing = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
+        // SELECT/BUTTON 也算输入控件：空格在 <select> 上应打开下拉、在按钮上应触发按钮，
+        // 不能被全局快捷键抢去开始下载/暂停.
+        const typing = (t) => !!(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' ||
+            t.tagName === 'SELECT' || t.tagName === 'BUTTON' || t.isContentEditable));
         window.addEventListener('keydown', (e) => {
             if (typing(e.target) || e.altKey || e.ctrlKey || e.metaKey) return;
             const k = e.key;
@@ -4655,6 +4763,7 @@
 
             Q.items = out.map((r, i) => ({ id: ++queueSeq, roomId: r.roomId, liveUuid: r.liveUuid }));
             Q.running = true;
+            Q.cancel = false;
             Q.current = -1;
             qGo.disabled = true;
             qClear.disabled = true;
@@ -4664,7 +4773,7 @@
             appendLog('[queue] 队列开始: 共 ' + Q.items.length + ' 个回放, 顺序执行');
             try {
                 for (let i = 0; i < Q.items.length; i++) {
-                    if (DL.cancel) { appendLog('[stop] 队列已被中断, 剩余 ' + (Q.items.length - i) + ' 个未执行'); break; }
+                    if (Q.cancel || DL.cancel) { appendLog('[stop] 队列已被中断, 剩余 ' + (Q.items.length - i) + ' 个未执行'); break; }
                     Q.current = i;
                     const it = Q.items[i];
                     setStatus('[queue] 队列 ' + (i + 1) + '/' + Q.items.length + ' · 正在处理...');
@@ -4675,8 +4784,8 @@
                         await run(it.roomId, it.liveUuid, {
                             res: resSel.value,
                             fmt: $('dlr-fmt').value,
-                            threads: parseInt($('dlr-thread').value, 10) || 8,
-                            retry: parseInt($('dlr-retry-num').value, 10) || 3,
+                            threads: Math.max(1, Math.min(16, parseInt($('dlr-thread').value, 10) || 5)),
+                            retry: Math.max(1, Math.min(10, parseInt($('dlr-retry-num').value, 10) || 3)),
                             name: '',          // 每个回放各自用标题，不共用一个文件名
                             stamp: $('dlr-stamp').checked,
                             clipFrom: null, clipTo: null,
@@ -4684,6 +4793,12 @@
                     } catch (e) {
                         // run() 内部已兜住绝大多数错误；这里只兜它之外的意外
                         itemErr = String((e && e.message) || e);
+                    }
+                    // 队列级中断：run() 的 finally 已清掉 DL.cancel，必须看 Q.cancel；
+                    // 当前项不算失败，剩余项全部计入「未执行」
+                    if (Q.cancel) {
+                        appendLog('[stop] 队列已被中断, 剩余 ' + (Q.items.length - i) + ' 个未执行');
+                        break;
                     }
                     // run() 自己吞掉了异常，不抛——必须读它回写的标志才算数，
                     // 否则四个全失败也会汇总成「成功 4」.
@@ -4698,6 +4813,7 @@
                 }
             } finally {
                 Q.running = false;
+                Q.cancel = false;
                 Q.current = -1;
                 if (qGo) qGo.disabled = false;
                 if (qClear) qClear.disabled = false;
@@ -4759,7 +4875,7 @@
             // 点下载直接进入切片阶段. 失败不打扰用户，状态栏提示即可.
             if (prefetch.checked) {
                 setStatus('[net] 正在预取播放地址与切片索引...');
-                prep(p.roomId, p.liveUuid, resSel.value).then(() => {
+                prep(p.roomId, p.liveUuid, resSel.value || lastValidRes).then(() => {
                     if (window.__updateNameTip) window.__updateNameTip();
                     if (fillResOptions) fillResOptions(prepCache.parsed.variants, prepCache.resInfo);
                     setStatus('[ok] 就绪 · ' + (prepCache.model.title || '未命名') +

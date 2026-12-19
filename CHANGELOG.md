@@ -3,6 +3,22 @@
 本文件记录本项目的所有 notable changes.
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/).
+## [4.1.1] - 2026-12-19
+### 修复
+- **预下载切分辨率污染缓存**: 给后台预下载加代际号 `pre.gen`, 旧 worker 在换分辨率/清缓存后立即退出, 不再把旧分辨率切片写入新 `pre.datas` 或递增新计数.
+- **队列中断失效**: `run()` 的 finally 会清 `DL.cancel`, 队列调度器新增 `Q.cancel`; 点「中断」后当前项不算失败, 剩余项计入未执行并真正停止队列.
+- **aria2 失败误报成功**: `system.multicall` 失败项是顶层 `{code, message}`, 新增 `aria2BatchOutcome` 正确计数并记录 `firstErr`; 单批 RPC 失败也计入失败数. aria2 推送改用截取后的 `clip.segs`, BYTERANGE 分片附带 `Range` 头.
+- **分辨率持久化与假档位**: 保存的 `dlr_res` 等 `fillResOptions` 回填选项后恢复 (此前刷新即丢); 单码率 TS 不再列出实际不存在的 960x540 等常用档位, 也不再显示永远失败的自定义入口.
+- **帧级截取参数集**: `parsePes` 统一存 90kHz ticks 并改用乘法拼 33bit PTS (修 >6.6h 溢出); 注入 SPS/PPS 的 PTS 不再错 90 倍并补上缺失的 marker 位; `videoPid` 只认视频 PES (不误记 PAT/PMT); `tsStart=0` 不再回落字节偏移.
+- **布局盒模型**: `.body` 与 `.docked` 外壳补 `box-sizing:border-box`, 修复 `.body` 宽 100%+padding 溢出外壳/视口以及 max-height、内嵌拖高按 content-box 少算 30px.
+- **更多设置展开**: 去掉 `setTimeout(0)` 临时改 `height:auto` 的测量, 直接读 `scrollHeight` 一次写入, 不再重启过渡/闪动.
+- **断点续传计数**: 预下载缓存与内存/IDB partial 同时命中时不再重复累加 `resumed`/`resumedBytes`; 全缓存命中时平均速度不再算出 Infinity.
+- **拖拽后展开越界**: 收起态(230px)拖到右缘再展开(424px 外壳)时按目标宽度重新钳制位置; 窗口缩放同样按目标宽度钳制.
+- **快捷键抢焦点**: 全局快捷键忽略 `SELECT`/`BUTTON` 焦点, 空格在下拉/按钮上恢复原生行为.
+- **杂项**: BYTERANGE 省略偏移在解析期补成绝对偏移 (并发/重排安全); `buildM3u8` 逐片跟踪 AES 密钥轮换并写出 MAP 的 BYTERANGE; fMP4 初始化段支持 BYTERANGE 与 AES-128 解密; `findSpsCandidates` 按视频 PID 过滤; 光环按 `.body`/`.expand` 并集跟随; `sanitize` 去尾部点/避开 Windows 保留名; `parseTimeArg` 拒绝小数点; `fetchAllChat` 兼容数组 result; 导出 m3u8 标题为空用 `replay` 兜底.
+### 测试
+- 补 BYTERANGE 解析偏移、sanitize/parseTimeArg、buildM3u8 密钥轮换/MAP BYTERANGE、aria2 结果计数/Range 头、PTS 编码与源码约束断言 (共 581 条).
+
 ## [4.1.0] - 2026-12-19
 ### 变更
 - **日志与状态栏改为极客风纯文本标签**: 去掉日志/状态/通知里的 ✅ ❌ ⚠ 🔄 🗑 ♻ ✂ 📋 📄 💬 🔌 ⏳ ⏬ ⏹ ⏸ ▶ 🏁 🕘 ℹ ✓ 等 emoji, 统一替换为 `[ok]` / `[err]` / `[warn]` / `[info]` / `[run]` / `[resume]` / `[stop]` / `[pause]` / `[net]` / `[pre]` / `[cache]` / `[clip]` / `[aria2]` / `[export]` / `[chat]` / `[queue]` / `[update]` / `[clear]` / `[retry]` 等 ASCII 标签; 面板按钮与导出下拉同步去掉 emoji (改为 `[run]` / `[clear]` / `[pause]` / `[stop]` / `[rm]` / `[retry]` / `[diag]` / `[m3u8]` / `[chat]` / `[export]` / `[aria2]`), 收缩条图标改为 `DL`, 状态栏前缀改为终端提示符 `> `.
