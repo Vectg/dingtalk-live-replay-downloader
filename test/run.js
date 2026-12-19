@@ -1485,7 +1485,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+3\.6\.6/.test(raw), '@version 已是 3.6.6');
+        ok(/@version\s+4\.0\.0/.test(raw), '@version 已是 4.0.0');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1499,7 +1499,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+3\.6\.6/.test(raw), '@version 已是 3.6.6');
+        ok(/@version\s+4\.0\.0/.test(raw), '@version 已是 4.0.0');
     }
 
 }   // ← 关闭 async function main()
