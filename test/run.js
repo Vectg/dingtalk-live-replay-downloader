@@ -1534,7 +1534,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.1\.3/.test(raw), '@version 已是 4.1.3');
+        ok(/@version\s+4\.2\.0/.test(raw), '@version 已是 4.2.0');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1548,7 +1548,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.1\.3/.test(raw), '@version 已是 4.1.3');
+        ok(/@version\s+4\.2\.0/.test(raw), '@version 已是 4.2.0');
     }
     section('极客风日志标签（v4.1.0）');
     {
@@ -1658,6 +1658,31 @@ section('智能调度');
             '常用分辨率只列比自动小的项；自定义不低于自动时回自动');
         ok(raw.indexOf('const near = pickResVariant(cands, wantRes, 0, 0);') >= 0,
             '多码率无精确档位时匹配最接近的真实低档位');
+    }
+    section('独立批量下载页与 ZIP（v4.2.0）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(raw.indexOf("const BATCH_PAGE_URL = 'https://n.dingtalk.com/dingding/live-room/index.html?batch=1';") >= 0,
+            '批量页地址与 @match 同源');
+        ok(raw.indexOf("GM_registerMenuCommand('打开批量下载页'") >= 0, '油猴菜单命令可打开批量页');
+        ok(raw.indexOf('id="dlr-batch-open"') >= 0, '面板页脚有批量下载入口');
+        ok(raw.indexOf('function setupBatchPage()') >= 0 &&
+            raw.indexOf('id="dlr-batch-input"') >= 0 &&
+            raw.indexOf('id="dlr-batch-save"') >= 0, '批量页含输入框与保存方式选择');
+        ok(raw.indexOf('if (/(?:^|[?&])batch=1(?:&|$)/.test(location.search))') >= 0,
+            '?batch=1 时进入批量页模式');
+        ok(raw.indexOf('const BATCH_ZIP_LIMIT = 512 * 1024 * 1024;') >= 0, 'zip 超 512MB 自动改单独文件');
+        ok(raw.indexOf('if (blobSink) {') >= 0, 'zip 模式通过 blobSink 收集成品');
+
+        const { crc32Bytes, buildZipBlob } = loadFns(['crc32Bytes', 'buildZipBlob']);
+        eq(crc32Bytes(new TextEncoder().encode('123456789')), 0xCBF43926, 'CRC32 标准校验值');
+        const zip = await buildZipBlob([{ blob: new Blob(['hello']), filename: '测试.txt' }]);
+        const zb = new Uint8Array(await zip.arrayBuffer());
+        const dv = new DataView(zb.buffer);
+        eq(dv.getUint32(0, true), 0x04034b50, 'ZIP 本地文件头签名');
+        eq(dv.getUint32(zb.length - 22, true), 0x06054b50, 'ZIP EOCD 签名');
+        ok(zip.size > 5, 'ZIP 含文件数据');
     }
 
 }   // ← 关闭 async function main()

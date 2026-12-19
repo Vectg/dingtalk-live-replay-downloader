@@ -2,7 +2,7 @@
 
 [![Tampermonkey](https://img.shields.io/badge/Tampermonkey-userscript-blue)](https://www.tampermonkey.net/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.3-informational)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-4.2.0-informational)](CHANGELOG.md)
 
 Download DingTalk live replays in the browser without logging in. Open a replay page and save it as MP4 or TS.
 
@@ -18,6 +18,7 @@ Download DingTalk live replays in the browser without logging in. Open a replay 
 - **MP4 / TS**: MP4 by default, or raw TS.
 - **Resolution**: highest quality automatically; switch variants on multi-bitrate replays.
 - **Queue**: one replay per line, processed sequentially; one failure does not stop the rest.
+- **Standalone batch page**: open it from the panel's 批量下载 link or the Tampermonkey menu, paste multiple links and download sequentially; save as separate files or a zip (over 512 MB falls back to separate files).
 - **Resume**: continue after reload or closing the page; integrity check on completion and retry failed segments only.
 - **Clipping**: clip by time; optional frame-accurate clipping (experimental, TS only).
 - **Smart scheduling & pre-download**: adaptive concurrency and background segment caching.

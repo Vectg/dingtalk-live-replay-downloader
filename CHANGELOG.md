@@ -3,6 +3,16 @@
 本文件记录本项目的所有 notable changes.
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/).
+## [4.2.0] - 2026-12-19
+### 新增
+- **独立批量下载页**: 面板页脚「批量下载」与油猴菜单「打开批量下载页」在新标签打开 `n.dingtalk.com/dingding/live-room/index.html?batch=1`；粘贴多行回放链接后按顺序下载，复用格式/分辨率/并发/重试/预下载/aria2/通知等设置.
+- **批量保存方式**: 可选「单独文件」或「打包 zip」(store 无压缩, 支持 UTF-8 文件名)；累计超过 512 MB 或 zip 失败时自动改为单独文件保存；aria2 模式下固定单独文件.
+- **批量页控制**: 开始、中断(取消当前项并停止后续)、清空；实时状态/进度/日志，单项失败继续.
+### 文档
+- README 功能列表补充独立批量下载页与 zip 选项.
+### 测试
+- 版本断言同步至 4.2.0; 新增批量页入口/模式/zip 阈值/blobSink/CRC32/ZIP 头断言 (600 条).
+
 ## [4.1.3] - 2026-12-19
 ### 修复
 - **更新地址改回 GitHub raw**: `@updateURL` / `@downloadURL` 从 Gitee 镜像改回 `raw.githubusercontent.com`, 与以前版本一致; 保留 v4.1.2 的点击角标重查远程版本逻辑.

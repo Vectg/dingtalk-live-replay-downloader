@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.1.3
+// @version      4.2.0
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -13,6 +13,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_notification
+// @grant        GM_registerMenuCommand
 // @connect      *
 // @connect      127.0.0.1
 // @connect      lv.dingtalk.com
@@ -44,6 +45,7 @@
     const ARIA2_PORT_DEF = 6801;
     const UPDATE_URL = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
     const UPDATE_URL_FALLBACK = 'https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
+    const BATCH_PAGE_URL = 'https://n.dingtalk.com/dingding/live-room/index.html?batch=1';
     const VERSION = (() => {
         try { return (GM_info && GM_info.script && GM_info.script.version) || '未知'; }
         catch (e) { return '未知'; }
@@ -389,7 +391,17 @@
     // 不弹保存对话框：GM_download 的 saveAs 对话框在油猴里点「取消」也不会回传任何回调，
     // 无法可靠判断是否已取消（超时猜测会造成「点取消却仍在下载」）. 改为直接交给浏览器
     // 存到默认下载目录，无对话框、无需取消判断.
+    // 批量页打包 zip 时用：临时接管 downloadBlob，把成品 blob 收集起来而不是立刻保存
+    let blobSink = null;
     function downloadBlob(blob, filename) {
+        if (blobSink) {
+            try {
+                const r = blobSink(blob, filename);
+                return Promise.resolve(r === undefined ? 'saved' : r);
+            } catch (e) {
+                return Promise.reject(e);
+            }
+        }
         return new Promise((resolve, reject) => {
             const url = URL.createObjectURL(blob);
             let fellBack = false;
@@ -421,6 +433,104 @@
                 anchorFallback();
             }
         });
+    }
+
+    // ---------- 批量页 ZIP 打包（store 无压缩，支持 UTF-8 文件名） ----------
+    function crc32Bytes(u8) {
+        let t = crc32Bytes._t;
+        if (!t) {
+            t = crc32Bytes._t = new Uint32Array(256);
+            for (let i = 0; i < 256; i++) {
+                let c = i;
+                for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+                t[i] = c >>> 0;
+            }
+        }
+        let c = 0xFFFFFFFF;
+        for (let i = 0; i < u8.length; i++) c = t[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+        return (c ^ 0xFFFFFFFF) >>> 0;
+    }
+    async function buildZipBlob(files) {
+        // files: [{blob, filename}]；store 方式（不压缩），支持 UTF-8 文件名
+        if (!files || !files.length) throw new Error('没有可打包的文件');
+        if (files.length > 65535) throw new Error('文件数量超过 ZIP 上限');
+        const enc = new TextEncoder();
+        const parts = [];
+        const central = [];
+        let offset = 0;
+        const used = new Set();
+        const now = new Date();
+        const dosTime = ((now.getHours() & 0x1F) << 11) | ((now.getMinutes() & 0x3F) << 5) | (Math.floor(now.getSeconds() / 2) & 0x1F);
+        const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7F) << 9) | (((now.getMonth() + 1) & 0x0F) << 5) | (now.getDate() & 0x1F);
+        for (const f of files) {
+            let name = String(f.filename || 'file');
+            if (used.has(name)) {
+                const dot = name.lastIndexOf('.');
+                const base = dot > 0 ? name.slice(0, dot) : name;
+                const ext = dot > 0 ? name.slice(dot) : '';
+                let k = 2;
+                while (used.has(base + '(' + k + ')' + ext)) k++;
+                name = base + '(' + k + ')' + ext;
+            }
+            used.add(name);
+            const nameB = enc.encode(name);
+            const size = f.blob.size;
+            if (size > 0xFFFFFFFF) throw new Error('单个文件超过 4GB，无法打包 zip');
+            const buf = new Uint8Array(await f.blob.arrayBuffer());
+            const crc = crc32Bytes(buf);
+            const lh = new Uint8Array(30 + nameB.length);
+            const lv = new DataView(lh.buffer);
+            lv.setUint32(0, 0x04034b50, true);
+            lv.setUint16(4, 20, true);
+            lv.setUint16(6, 0x0800, true);
+            lv.setUint16(8, 0, true);
+            lv.setUint16(10, dosTime, true);
+            lv.setUint16(12, dosDate, true);
+            lv.setUint32(14, crc, true);
+            lv.setUint32(18, size, true);
+            lv.setUint32(22, size, true);
+            lv.setUint16(26, nameB.length, true);
+            lv.setUint16(28, 0, true);
+            lh.set(nameB, 30);
+            if (offset > 0xFFFFFFFF) throw new Error('ZIP 超过 4GB，请改为单独文件保存');
+            parts.push(lh, f.blob);
+            const ch = new Uint8Array(46 + nameB.length);
+            const cv = new DataView(ch.buffer);
+            cv.setUint32(0, 0x02014b50, true);
+            cv.setUint16(4, 20, true);
+            cv.setUint16(6, 20, true);
+            cv.setUint16(8, 0x0800, true);
+            cv.setUint16(10, 0, true);
+            cv.setUint16(12, dosTime, true);
+            cv.setUint16(14, dosDate, true);
+            cv.setUint32(16, crc, true);
+            cv.setUint32(20, size, true);
+            cv.setUint32(24, size, true);
+            cv.setUint16(28, nameB.length, true);
+            cv.setUint16(30, 0, true);
+            cv.setUint16(32, 0, true);
+            cv.setUint16(34, 0, true);
+            cv.setUint16(36, 0, true);
+            cv.setUint32(38, 0, true);
+            cv.setUint32(42, offset, true);
+            ch.set(nameB, 46);
+            central.push(ch);
+            offset += lh.length + size;
+        }
+        let cdSize = 0;
+        for (const c of central) cdSize += c.length;
+        if (offset > 0xFFFFFFFF || offset + cdSize > 0xFFFFFFFF) throw new Error('ZIP 超过 4GB，请改为单独文件保存');
+        const eocd = new Uint8Array(22);
+        const ev = new DataView(eocd.buffer);
+        ev.setUint32(0, 0x06054b50, true);
+        ev.setUint16(4, 0, true);
+        ev.setUint16(6, 0, true);
+        ev.setUint16(8, central.length, true);
+        ev.setUint16(10, central.length, true);
+        ev.setUint32(12, cdSize, true);
+        ev.setUint32(16, offset, true);
+        ev.setUint16(20, 0, true);
+        return new Blob([...parts, ...central, eocd], { type: 'application/zip' });
     }
 
     // ---------- 完成/失败通知（系统通知 + 提示音） ----------
@@ -1944,6 +2054,9 @@
         #dlr-panel .foot #dlr-update:hover{color:#8b93a3}
         #dlr-panel .foot #dlr-update.found{color:#3d6eff}
         #dlr-panel .foot #dlr-update.found:hover{color:#6d9bff}
+        #dlr-panel .foot #dlr-batch-open{cursor:pointer;color:#565b66;user-select:none;
+            transition:color 150ms ease-out}
+        #dlr-panel .foot #dlr-batch-open:hover{color:#8b93a3}
         /* 毛玻璃下背景半透明、会透出底层画面，页脚小字提亮 + 文字阴影保证可读 */
         #dlr-panel.frost .foot{color:#9aa1ad;text-shadow:0 1px 2px rgba(0,0,0,.8)}
         #dlr-panel.frost .foot a{color:#aab0bb;text-shadow:0 1px 2px rgba(0,0,0,.8)}
@@ -2123,6 +2236,8 @@
         <div class="foot">
             <span>v<span id="dlr-ver">--</span></span>
             <span id="dlr-update" title="检查更新; 发现新版后点击跳转下载页">检查更新</span>
+            <span style="color:#3a3f4b">|</span>
+            <span id="dlr-batch-open" title="在新标签页打开批量下载页">批量下载</span>
             <span style="color:#3a3f4b">|</span>
             <span>By</span>
             <a href="https://github.com/Vectg" target="_blank" rel="noopener noreferrer">@Vectg</a>
@@ -3458,6 +3573,248 @@
         }
     }
 
+    // ---------- 独立批量下载页（?batch=1，由面板按钮 / 油猴菜单打开） ----------
+    const BATCH_ZIP_LIMIT = 512 * 1024 * 1024;
+    function setupBatchPage() {
+        if (document.getElementById('dlr-batch')) return;
+        const pnl = document.getElementById('dlr-panel');
+        if (pnl) pnl.style.display = 'none';
+        const rg = document.getElementById('dlr-ring');
+        if (rg) rg.style.display = 'none';
+        const style = document.createElement('style');
+        style.id = 'dlr-batch-style';
+        style.textContent = `
+            html,body{margin:0;min-height:100%;background:#0f1115;color:#d7d9de;font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}
+            #dlr-batch{max-width:860px;margin:28px auto;padding:0 16px;box-sizing:border-box}
+            #dlr-batch .card{background:#16181d;border:1px solid #2a2e37;border-radius:12px;padding:18px 20px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+            #dlr-batch h1{margin:0 0 4px;font-size:18px;font-weight:650;color:#f0f1f4}
+            #dlr-batch .sub{font-size:12px;color:#7d828d;margin-bottom:12px}
+            #dlr-batch textarea{width:100%;box-sizing:border-box;min-height:180px;resize:vertical;padding:8px 10px;
+                background:#0f1115;color:#e8eaee;border:1px solid #2c303a;border-radius:6px;outline:none;font:12px/1.5 ui-monospace,Consolas,monospace}
+            #dlr-batch textarea:focus{border-color:#3d6eff;box-shadow:0 0 0 2px rgba(61,110,255,.25)}
+            #dlr-batch .row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+            #dlr-batch label{font-size:12px;color:#9aa0ab}
+            #dlr-batch select{background:#0f1115;color:#e8eaee;border:1px solid #2c303a;border-radius:6px;padding:4px 6px;font-size:12px;outline:none}
+            #dlr-batch button{background:#2c303a;color:#d7d9de;border:1px solid #3a3f4b;border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px}
+            #dlr-batch button:hover{background:#343946}
+            #dlr-batch button:disabled{opacity:.5;cursor:not-allowed}
+            #dlr-batch button.primary{background:#3d6eff;border-color:#3d6eff;color:#fff;font-weight:600;padding:7px 16px}
+            #dlr-batch button.primary:hover{background:#2f5fd8}
+            #dlr-batch .hint{font-size:11px;color:#6d727c;flex:1;min-width:180px}
+            #dlr-batch-status{margin-top:8px;padding:6px 8px;background:#0f1115;border:1px solid #23262e;border-radius:6px;
+                font-size:12px;color:#aeb3bd;white-space:pre-wrap;overflow-wrap:anywhere;min-height:28px}
+            #dlr-batch-progress{position:relative;height:22px;margin-top:8px;background:#0f1115;border:1px solid #23262e;border-radius:11px;overflow:hidden}
+            #dlr-batch-bar{position:absolute;left:0;top:0;bottom:0;width:0%;background:#3d6eff;transition:width .2s ease}
+            #dlr-batch-pct{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;color:#fff;font-weight:600;text-shadow:0 1px 2px rgba(0,0,0,.5)}
+            #dlr-batch-log{margin:10px 0 0;padding:8px 10px;min-height:120px;max-height:280px;overflow:auto;
+                background:#0b0d12;border:1px solid #23262e;border-radius:6px;font:11.5px/1.5 ui-monospace,Consolas,monospace;
+                color:#aeb3bd;white-space:pre-wrap;overflow-wrap:anywhere}
+        `;
+        (document.head || document.documentElement).appendChild(style);
+        const root = document.createElement('div');
+        root.id = 'dlr-batch';
+        root.innerHTML = `
+            <div class="card">
+                <h1>钉钉直播回放批量下载</h1>
+                <div class="sub">每行一个回放链接，按顺序逐个下载. 格式/分辨率/并发/预下载/aria2 等沿用面板设置.</div>
+                <textarea id="dlr-batch-input" placeholder="每行一个回放链接，或 roomId liveUuid"></textarea>
+                <div class="row">
+                    <label>保存方式</label>
+                    <select id="dlr-batch-save"><option value="files">单独文件</option><option value="zip">打包 zip</option></select>
+                    <label>格式</label>
+                    <select id="dlr-batch-fmt"><option value="mp4">.mp4</option><option value="ts">.ts</option></select>
+                    <label>分辨率</label>
+                    <select id="dlr-batch-res"></select>
+                </div>
+                <div class="row">
+                    <button id="dlr-batch-go" class="primary">开始批量下载</button>
+                    <button id="dlr-batch-cancel">中断</button>
+                    <button id="dlr-batch-clear">清空</button>
+                    <span id="dlr-batch-hint" class="hint"></span>
+                </div>
+                <div id="dlr-batch-status">就绪.</div>
+                <div id="dlr-batch-progress"><div id="dlr-batch-bar"></div><span id="dlr-batch-pct">0%</span></div>
+                <pre id="dlr-batch-log"></pre>
+            </div>`;
+        document.body.appendChild(root);
+        const $b = (id) => document.getElementById(id);
+        const inp = $b('dlr-batch-input'), saveSel = $b('dlr-batch-save'), fmtSel = $b('dlr-batch-fmt'),
+            resSelB = $b('dlr-batch-res'), goBtn = $b('dlr-batch-go'), cancelBtn = $b('dlr-batch-cancel'),
+            clearBtn = $b('dlr-batch-clear'), statusElB = $b('dlr-batch-status'), pctEl = $b('dlr-batch-pct'),
+            barEl = $b('dlr-batch-bar'), logEl = $b('dlr-batch-log'), hintEl = $b('dlr-batch-hint');
+        // 分辨率：自动 + 常用 + 已保存的自定义值（与回放页面板共用 dlr_res）
+        const presets = [
+            { w: 3840, h: 2160 }, { w: 2560, h: 1440 }, { w: 1920, h: 1080 },
+            { w: 1600, h: 900 }, { w: 1280, h: 720 }, { w: 960, h: 540 },
+            { w: 854, h: 480 }, { w: 640, h: 360 }, { w: 480, h: 270 },
+        ];
+        let savedRes = '';
+        try { savedRes = String(GM_getValue('dlr_res') || ''); } catch (e) { }
+        const addRes = (val, text) => {
+            const o = document.createElement('option');
+            o.value = val; o.textContent = text;
+            resSelB.appendChild(o);
+        };
+        addRes('', '自动 (原始分辨率)');
+        presets.forEach((c) => addRes(c.w + 'x' + c.h, c.w + 'x' + c.h));
+        if (savedRes && !presets.some((c) => c.w + 'x' + c.h === savedRes)) addRes(savedRes, savedRes + ' (自定义)');
+        resSelB.value = savedRes || '';
+        if (resSelB.value !== (savedRes || '')) resSelB.value = '';
+        try {
+            const sf = String(GM_getValue('dlr_fmt') || '');
+            if (sf === 'ts' || sf === 'mp4') fmtSel.value = sf;
+        } catch (e) { }
+        resSelB.addEventListener('change', () => { try { GM_setValue('dlr_res', resSelB.value); } catch (e) { } });
+        fmtSel.addEventListener('change', () => { try { GM_setValue('dlr_fmt', fmtSel.value); } catch (e) { } });
+        const ariaOn = !!window.__aria2Enabled;
+        if (ariaOn) {
+            const z = saveSel.querySelector('option[value="zip"]');
+            if (z) { z.disabled = true; z.textContent = '打包 zip (aria2 模式下不可用)'; }
+            saveSel.value = 'files';
+            hintEl.textContent = '已开启「下载交给 aria2」：批量任务将推给 aria2，保存方式固定为单独文件.';
+        } else {
+            hintEl.textContent = '打包 zip 适合中小体积，累计超过 ' + fmtBytes(BATCH_ZIP_LIMIT) + ' 会自动改为单独文件保存.';
+        }
+        const blog = (msg) => {
+            logEl.textContent += (logEl.textContent ? '\n' : '') + msg;
+            logEl.scrollTop = logEl.scrollHeight;
+        };
+        let running = false, cancelled = false;
+        let seenLog = logHistory.length;
+        const mirror = setInterval(() => {
+            if (logHistory.length > seenLog) {
+                const add = logHistory.slice(seenLog);
+                seenLog = logHistory.length;
+                add.forEach((l) => blog(l));
+            }
+            if (!running) return;
+            const st = document.getElementById('dlr-status');
+            if (st && st.textContent) statusElB.textContent = st.textContent;
+            const pct = document.querySelector('#dlr-progress .pct');
+            if (pct && pct.textContent) {
+                pctEl.textContent = pct.textContent;
+                const m = /(\d+)%/.exec(pct.textContent);
+                if (m) barEl.style.width = Math.max(0, Math.min(100, parseInt(m[1], 10))) + '%';
+            }
+        }, 200);
+        const setRunning = (v) => {
+            running = v;
+            goBtn.disabled = v; cancelBtn.disabled = !v;
+            inp.disabled = v; saveSel.disabled = v; fmtSel.disabled = v; resSelB.disabled = v;
+            if (v) cancelled = false;
+        };
+        cancelBtn.disabled = true;
+        goBtn.addEventListener('click', async () => {
+            if (running) return;
+            const parsed = parseQueueInput(inp.value);
+            if (parsed.errs.length) parsed.errs.slice(0, 5).forEach((m) => blog('[warn] ' + m));
+            if (!parsed.out.length) { statusElB.textContent = '[warn] 没有可下载的链接'; return; }
+            const items = parsed.out;
+            const opts = {
+                fmt: fmtSel.value === 'ts' ? 'ts' : 'mp4',
+                res: resSelB.value || '',
+                threads: (() => {
+                    try { const v = parseInt(GM_getValue('dlr_thread'), 10); if (v >= 1 && v <= 16) return v; } catch (e) { }
+                    return Math.max(4, Math.min(16, (navigator.hardwareConcurrency || 4) * 2));
+                })(),
+                retry: (() => {
+                    try { const v = parseInt(GM_getValue('dlr_retry'), 10); if (v >= 1 && v <= 10) return v; } catch (e) { }
+                    return 3;
+                })(),
+                stamp: (() => {
+                    try { const v = GM_getValue('dlr_stamp'); return (v === undefined || v === null) ? false : !!v; } catch (e) { return false; }
+                })(),
+                clipFrom: null, clipTo: null, name: '',
+            };
+            setRunning(true);
+            cancelled = false;
+            logEl.textContent = '';
+            seenLog = logHistory.length;
+            statusElB.textContent = '[run] 准备开始，共 ' + items.length + ' 个回放...';
+            try { setStatus('[run] 准备开始，共 ' + items.length + ' 个回放...'); } catch (e) { }
+            barEl.style.width = '0%'; pctEl.textContent = '0%';
+            let zipMode = saveSel.value === 'zip' && !ariaOn;
+            const collected = [];
+            const okList = [], failList = [];
+            let skipped = 0;
+            blobSink = zipMode ? ((blob, filename) => {
+                collected.push({ blob: blob, filename: filename, size: blob.size });
+                return 'saved';
+            }) : null;
+            try {
+                for (let i = 0; i < items.length; i++) {
+                    if (cancelled) { skipped = items.length - i; break; }
+                    const it = items[i];
+                    statusElB.textContent = '[run] 正在下载 ' + (i + 1) + '/' + items.length + ' ...';
+                    try { setStatus('[run] 正在下载 ' + (i + 1) + '/' + items.length + ' ...'); } catch (e) { }
+                    try { await run(it.roomId, it.liveUuid, opts); } catch (e) { /* run 内部已兜底 */ }
+                    if (cancelled) { skipped = items.length - i; break; }
+                    if (lastRunResult && lastRunResult.ok) {
+                        okList.push({ name: lastRunResult.name || it.liveUuid });
+                    } else {
+                        const st = document.getElementById('dlr-status');
+                        const reason = ((st && st.textContent) || '未知错误').replace(/^\[err\]\s*失败\s*[:：]\s*/, '');
+                        failList.push({ uuid: it.liveUuid, err: reason });
+                        blog('[err] 第 ' + (i + 1) + ' 个失败: ' + reason);
+                    }
+                    if (zipMode) {
+                        let total = 0;
+                        collected.forEach((x) => { total += x.size; });
+                        if (total > BATCH_ZIP_LIMIT) {
+                            blog('[warn] 累计体积 ' + fmtBytes(total) + ' 超过 ' + fmtBytes(BATCH_ZIP_LIMIT) + '，改为单独文件保存.');
+                            blobSink = null;
+                            for (const x of collected) { try { await downloadBlob(x.blob, x.filename); } catch (e) { } }
+                            collected.length = 0;
+                            zipMode = false;
+                        }
+                    }
+                }
+            } finally {
+                blobSink = null;
+                if (collected.length) {
+                    if (zipMode && !cancelled) {
+                        try {
+                            statusElB.textContent = '[run] 正在打包 zip ...';
+                            const zip = await buildZipBlob(collected.map((x) => ({ blob: x.blob, filename: x.filename })));
+                            await downloadBlob(zip, '钉钉直播回放批量-' + stamp() + '.zip');
+                            blog('[ok] 已打包 ' + collected.length + ' 个文件 · ' + fmtBytes(zip.size));
+                        } catch (e) {
+                            blog('[warn] 打包 zip 失败 (' + e.message + ')，改为单独文件保存.');
+                            for (const x of collected) { try { await downloadBlob(x.blob, x.filename); } catch (e2) { } }
+                        }
+                    } else {
+                        for (const x of collected) { try { await downloadBlob(x.blob, x.filename); } catch (e) { } }
+                    }
+                    collected.length = 0;
+                }
+                setRunning(false);
+                const done = okList.length, bad = failList.length;
+                let summary = '批量结束: 成功 ' + done;
+                if (bad) summary += ' · 失败 ' + bad;
+                if (skipped > 0) summary += ' · 未执行 ' + skipped;
+                statusElB.textContent = '[' + (bad ? 'warn' : 'ok') + '] ' + summary;
+                blog('[' + (bad ? 'warn' : 'ok') + '] ' + summary);
+                if (okList.length) blog('[ok] 成功: ' + okList.map((o) => o.name).slice(0, 8).join(', ') + (okList.length > 8 ? ' 等 ' + okList.length + ' 个' : ''));
+                failList.slice(0, 5).forEach((f) => blog('[err] ' + f.uuid + ' ' + f.err));
+            }
+        });
+        cancelBtn.addEventListener('click', () => {
+            if (!running) return;
+            cancelled = true;
+            pre.stop = true;
+            if (DL.running) DL.cancel = true;
+            statusElB.textContent = '[stop] 正在中断...';
+            try { setStatus('[stop] 正在中断...'); } catch (e) { }
+        });
+        clearBtn.addEventListener('click', () => {
+            if (running) return;
+            inp.value = '';
+            logEl.textContent = '';
+            statusElB.textContent = '就绪.';
+            barEl.style.width = '0%'; pctEl.textContent = '0%';
+        });
+    }
+
     // ---------- 初始化（等 body 就绪再挂载） ----------
     function init() {
         // Prevent duplicate initialization (e.g. from re-injection during development)
@@ -3693,6 +4050,12 @@
                 ' 线程 (CPU 核心×2, 手动修改后以你的设置为准). 预取播放地址与切片索引, 打开页面后无需等待即可直接下载.';
         }
         bindChk('dlr-stamp', 'dlr_stamp', false);
+        // 格式持久化：回放页面板与独立批量页共用 dlr_fmt
+        const fmtSel = $('dlr-fmt');
+        if (fmtSel) {
+            try { const sv = GM_getValue('dlr_fmt'); if (sv === 'ts' || sv === 'mp4') fmtSel.value = sv; } catch (e) { }
+            fmtSel.addEventListener('change', () => { try { GM_setValue('dlr_fmt', fmtSel.value); } catch (e) { } });
+        }
         const prefetch = bindChk('dlr-prefetch', 'dlr_prefetch', true);   // 自动解析：默认开启
         // 完成/失败通知：提示音默认关（浏览器自动播放策略常拦默认开的声音，
         // 让人误以为坏了），系统通知默认开（无声、可靠、点一下能回面板）
@@ -5002,6 +5365,17 @@
             }
         } catch (e) {
             // 当前页不是直播详情页
+        }
+        // 批量下载入口：面板页脚 + 油猴菜单；?batch=1 时显示独立批量页
+        const batchOpen = $('dlr-batch-open');
+        if (batchOpen) batchOpen.addEventListener('click', () => { window.open(BATCH_PAGE_URL, '_blank'); });
+        try {
+            if (typeof GM_registerMenuCommand === 'function') {
+                GM_registerMenuCommand('打开批量下载页', () => { window.open(BATCH_PAGE_URL, '_blank'); });
+            }
+        } catch (e) { }
+        if (/(?:^|[?&])batch=1(?:&|$)/.test(location.search)) {
+            try { setupBatchPage(); } catch (e) { }
         }
     }
 

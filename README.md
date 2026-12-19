@@ -2,7 +2,7 @@
 
 [![Tampermonkey](https://img.shields.io/badge/Tampermonkey-userscript-blue)](https://www.tampermonkey.net/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.3-informational)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-4.2.0-informational)](CHANGELOG.md)
 
 在浏览器内下载钉钉直播**回放**，无需登录钉钉账号. 打开回放页即可下载并保存为 MP4 或 TS.
 
@@ -18,6 +18,7 @@
 - **MP4 / TS**：默认输出 MP4，也可保存原始 TS.
 - **分辨率**：默认最高画质，多码率回放可切换档位.
 - **下载队列**：每行一个回放，按顺序下载，单项失败不影响其余.
+- **独立批量下载页**：面板「批量下载」或油猴菜单打开新标签页，粘贴多行链接顺序下载；可选单独文件或打包 zip（超过 512 MB 自动改为单独文件）.
 - **断点续传**：刷新或关页后可继续；完成后自动校验完整性，支持只重试失败切片.
 - **截取**：按时间截取片段；可选帧级精确截取（实验性，仅 TS）.
 - **智能调度与预下载**：自动优化并发，打开页面后提前缓存切片.
