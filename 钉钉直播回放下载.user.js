@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.1.1
+// @version      4.1.2
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -18,8 +18,8 @@
 // @connect      lv.dingtalk.com
 // @connect      dtliving-sz.dingtalk.com
 // @connect      dtlive-sz.dingtalk.com
-// @updateURL    https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
-// @downloadURL  https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+// @updateURL    https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+// @downloadURL  https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
 // @homepageURL  https://github.com/Vectg/dingtalk-live-replay-downloader
 // @supportURL   https://github.com/Vectg/dingtalk-live-replay-downloader/issues
 // ==/UserScript==
@@ -3952,28 +3952,38 @@
         // 点击：空闲=检查；已发现新版=跳转下载页；检查中=忽略
         upd.addEventListener('click', async () => {
             if (UPD.busy) return;
-            if (UPD.found) {
-                setStatus('[update] 已打开更新页 v' + UPD.found + ' (当前 ' + VERSION + '), 在油猴里确认更新即可');
-                window.open(updatePageUrl(), '_blank');
-                return;
-            }
             clearTimeout(UPD.timer);
             UPD.busy = true;
+            const wasFound = !!UPD.found;   // 点的是「发现新版」角标：重查后直接打开更新页
             setUpd('检查中...');
             try {
+                // 每次点击都重新查一次：之前发现的 4.1.0 可能已经过期（例如已发布 4.1.1），
+                // 不能一直拿着旧的 UPD.found 去打开旧版本更新页.
                 const v = await remoteVersion();
                 if (compareVersions(v, VERSION) > 0) {
                     showFound(v);
-                    setStatus('[update] 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
+                    if (wasFound) {
+                        setStatus('[update] 已打开更新页 v' + v + ' (当前 ' + VERSION + '), 在油猴里确认更新即可');
+                        window.open(updatePageUrl(), '_blank');
+                    } else {
+                        setStatus('[update] 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
+                    }
                 } else {
+                    UPD.found = null;
                     setStatus('[ok] 已是最新版 v' + VERSION);
                     setUpd('已是最新');
                     UPD.timer = setTimeout(() => setUpd(UPD_IDLE), 2600);
                 }
             } catch (e) {
-                setStatus('[err] 检查更新失败:' + e.message, true);
-                setUpd('失败');
-                UPD.timer = setTimeout(() => setUpd(UPD_IDLE), 2600);
+                if (wasFound) {
+                    // 网络失败但之前已发现新版：仍打开已知更新页，不把人堵死
+                    setStatus('[update] 已打开更新页 v' + UPD.found + ' (当前 ' + VERSION + '), 在油猴里确认更新即可');
+                    window.open(updatePageUrl(), '_blank');
+                } else {
+                    setStatus('[err] 检查更新失败:' + e.message, true);
+                    setUpd('失败');
+                    UPD.timer = setTimeout(() => setUpd(UPD_IDLE), 2600);
+                }
             } finally {
                 UPD.busy = false;
                 upd.title = UPD.found

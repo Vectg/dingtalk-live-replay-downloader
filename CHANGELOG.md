@@ -3,6 +3,15 @@
 本文件记录本项目的所有 notable changes.
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/).
+## [4.1.2] - 2026-12-19
+### 修复
+- **Tampermonkey 自动更新地址**: `@updateURL` / `@downloadURL` 从 `raw.githubusercontent.com` 改为 Gitee 镜像. GitHub raw 在国内常不可达, 表现为面板能发现新版但油猴里的版本号一直停在旧版; 已安装旧版 (如 v3.6.6) 需手动重装一次 4.1.2, 之后走 Gitee 自动更新.
+- **更新角标版本过期**: 点击「发现新版」角标时先重新查询远程版本再打开更新页, 不再拿着旧的 `UPD.found` (如 4.1.0) 去打开旧版本; 若远程已是最新则清掉过期角标.
+### 文档
+- **README 大幅精简**: 删除「原理 / How it works」「开发 / Development」等技术实现细节, 只保留功能、安装、使用、已知限制与版权提示; 中英文同步.
+### 测试
+- 版本断言同步至 4.1.2; 新增更新地址与点击重查断言 (584 条).
+
 ## [4.1.1] - 2026-12-19
 ### 修复
 - **预下载切分辨率污染缓存**: 给后台预下载加代际号 `pre.gen`, 旧 worker 在换分辨率/清缓存后立即退出, 不再把旧分辨率切片写入新 `pre.datas` 或递增新计数.

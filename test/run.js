@@ -1534,7 +1534,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.1\.1/.test(raw), '@version 已是 4.1.1');
+        ok(/@version\s+4\.1\.2/.test(raw), '@version 已是 4.1.2');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1548,7 +1548,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.1\.1/.test(raw), '@version 已是 4.1.1');
+        ok(/@version\s+4\.1\.2/.test(raw), '@version 已是 4.1.2');
     }
     section('极客风日志标签（v4.1.0）');
     {
@@ -1624,6 +1624,19 @@ section('智能调度');
             '参数集 TS 包 PID 正确');
         eq(Array.from(pk[0].slice(13, 18)), [0x21, 0x00, 0x05, 0xBF, 0x21],
             '1000ms → PTS 90000 ticks 且 4 个 marker 位均为 1');
+    }
+    section('更新地址与版本刷新（v4.1.2）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(/@updateURL\s+https:\/\/gitee\.com\/Vectg\/dingtalk-live-replay-downloader\/raw\/main\//.test(raw),
+            '@updateURL 指向 Gitee 镜像');
+        ok(/@downloadURL\s+https:\/\/gitee\.com\/Vectg\/dingtalk-live-replay-downloader\/raw\/main\//.test(raw),
+            '@downloadURL 指向 Gitee 镜像');
+        ok(raw.indexOf('const wasFound = !!UPD.found;') >= 0 &&
+            raw.indexOf('每次点击都重新查一次') >= 0 &&
+            raw.indexOf('UPD.found = null;') >= 0,
+            '点击更新角标先重查远程版本，过期角标会被清除');
     }
 
 }   // ← 关闭 async function main()
