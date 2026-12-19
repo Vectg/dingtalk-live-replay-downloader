@@ -1534,7 +1534,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.2\.1/.test(raw), '@version 已是 4.2.1');
+        ok(/@version\s+4\.3\.0/.test(raw), '@version 已是 4.3.0');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1548,7 +1548,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.2\.1/.test(raw), '@version 已是 4.2.1');
+        ok(/@version\s+4\.3\.0/.test(raw), '@version 已是 4.3.0');
     }
     section('极客风日志标签（v4.1.0）');
     {
@@ -1630,10 +1630,10 @@ section('智能调度');
     {
         const { SRC_PATH } = require('./extract.js');
         const raw = fs.readFileSync(SRC_PATH, 'utf8');
-        ok(/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/main\//.test(raw),
-            '@updateURL 改回 GitHub raw');
-        ok(/@downloadURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/main\//.test(raw),
-            '@downloadURL 改回 GitHub raw');
+        ok(/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/(main|stable)\//.test(raw),
+            '@updateURL 指向 GitHub raw (main 或 stable 分支)');
+        ok(/@downloadURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/(main|stable)\//.test(raw),
+            '@downloadURL 指向 GitHub raw (main 或 stable 分支)');
         ok(raw.indexOf('const wasFound = !!UPD.found;') >= 0 &&
             raw.indexOf('每次点击都重新查一次') >= 0 &&
             raw.indexOf('UPD.found = null;') >= 0,
@@ -1687,6 +1687,22 @@ section('智能调度');
         eq(dv.getUint32(0, true), 0x04034b50, 'ZIP 本地文件头签名');
         eq(dv.getUint32(zb.length - 22, true), 0x06054b50, 'ZIP EOCD 签名');
         ok(zip.size > 5, 'ZIP 含文件数据');
+    }
+    section('Stable / 最新版双渠道（v4.3.0）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(raw.indexOf("const CHANNEL = 'latest';") >= 0 || raw.indexOf("const CHANNEL = 'stable';") >= 0,
+            '脚本带渠道常量 CHANNEL');
+        ok(raw.indexOf("const UPDATE_URL_STABLE = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/") >= 0,
+            '存在 stable 分支更新地址');
+        ok(raw.indexOf('id="dlr-channel"') >= 0 && raw.indexOf('id="dlr-channel-tag"') >= 0,
+            '面板有渠道选择与页脚渠道标识');
+        ok(raw.indexOf('const activeChannel = () => {') >= 0 &&
+            raw.indexOf("const order = activeChannel() === 'stable' ? [UPDATE_URL_STABLE] : UPD_ORDER[updSource()];") >= 0,
+            '更新检查按渠道选择 stable/main 地址');
+        ok(raw.indexOf('window.open(channelUpdateUrl(ch), \'_blank\');') >= 0,
+            '切换渠道会打开对应分支安装页');
     }
 
 }   // ← 关闭 async function main()

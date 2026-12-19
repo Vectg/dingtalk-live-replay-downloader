@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.2.1
+// @version      4.3.0
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -45,6 +45,10 @@
     const ARIA2_PORT_DEF = 6801;
     const UPDATE_URL = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
     const UPDATE_URL_FALLBACK = 'https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
+    const UPDATE_URL_STABLE = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
+    // 渠道：main 分支 = latest（最新版），stable 分支 = stable（稳定版）.
+    // 晋升稳定版时把这一行替换为 'stable' 并同步改头部 @updateURL/@downloadURL 到 stable 分支.
+    const CHANNEL = 'latest';
     const BATCH_PAGE_URL = 'https://n.dingtalk.com/dingding/live-room/index.html?batch=1';
     const VERSION = (() => {
         try { return (GM_info && GM_info.script && GM_info.script.version) || '未知'; }
@@ -2186,6 +2190,11 @@
                             <option value="0" selected>默认展开</option>
                             <option value="1">默认收缩</option>
                         </select></div>
+                    <div class="row"><label>更新渠道</label>
+                        <select id="dlr-channel">
+                            <option value="latest">最新版</option>
+                            <option value="stable">稳定版</option>
+                        </select></div>
                     <div class="row"><label>更新源</label>
                         <select id="dlr-updsrc">
                             <option value="gitee">Gitee (默认)</option>
@@ -2235,6 +2244,7 @@
         </div>
         <div class="foot">
             <span>v<span id="dlr-ver">--</span></span>
+            <span id="dlr-channel-tag" title="当前安装的更新渠道" style="color:#565b66">· 最新版</span>
             <span id="dlr-update" title="检查更新; 发现新版后点击跳转下载页">检查更新</span>
             <span style="color:#3a3f4b">|</span>
             <span id="dlr-batch-open" title="在新标签页打开批量下载页">批量下载</span>
@@ -4338,6 +4348,44 @@
         ringPerf.addEventListener('change', applyRingPerf);
         applyRingPerf();
         const autoUpd = bindChk('dlr-autoupdate', 'dlr_autoupdate', true);   // 自动检查更新：默认开启
+        // 双渠道：最新版(main) / 稳定版(stable). 切换渠道会打开对应分支安装页，
+        // 由 Tampermonkey 确认安装后生效（自动更新地址随安装的渠道脚本走）.
+        const channelLabel = (ch) => (ch === 'stable' ? '稳定版' : '最新版');
+        const activeChannel = () => {
+            try {
+                const v = GM_getValue('dlr_channel');
+                if (v === 'stable' || v === 'latest') return v;
+            } catch (e) { }
+            return CHANNEL === 'stable' ? 'stable' : 'latest';
+        };
+        const channelUpdateUrl = (ch) => (ch === 'stable' ? UPDATE_URL_STABLE : UPDATE_URL);
+        const chanSel = $('dlr-channel');
+        if (chanSel) {
+            chanSel.value = activeChannel();
+            chanSel.addEventListener('change', () => {
+                const ch = chanSel.value === 'stable' ? 'stable' : 'latest';
+                try { GM_setValue('dlr_channel', ch); } catch (e) { }
+                UPD.found = null;
+                setUpd(UPD_IDLE);
+                setStatus('[update] 已切换更新渠道为 ' + channelLabel(ch) + ', 正在打开安装页...');
+                try { window.open(channelUpdateUrl(ch), '_blank'); } catch (e) { }
+                // 立即按新渠道重查一次（换渠道后旧角标作废）
+                setTimeout(async () => {
+                    try {
+                        const v = await remoteVersion();
+                        if (compareVersions(v, VERSION) > 0) {
+                            showFound(v);
+                            setStatus('[update] ' + channelLabel(ch) + ' 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
+                        } else {
+                            setStatus('[ok] ' + channelLabel(ch) + ' 已是最新 v' + VERSION + ' (已打开安装页, 在油猴确认即可切换)');
+                            setUpd('已是最新');
+                        }
+                    } catch (e) {
+                        setStatus('[warn] ' + channelLabel(ch) + ' 更新源不可达:' + e.message, true);
+                    }
+                }, 0);
+            });
+        }
         // 更新源：默认 Gitee（国内可达）. 改了立刻重查一次，别让用户等下次自动检查.
         const updSrcSel = $('dlr-updsrc');
         if (updSrcSel) {
@@ -4370,6 +4418,8 @@
 
         // 版本号回填 + 检查更新（v1.9.4：灰色小字、自动检查默认开、发现新版只提示不跳转）
         $('dlr-ver').textContent = VERSION;
+        const chanTag = $('dlr-channel-tag');
+        if (chanTag) chanTag.textContent = '· ' + channelLabel(CHANNEL);
         const upd = $('dlr-update');
         const UPD = { busy: false, found: null, timer: 0 };
         const UPD_IDLE = '检查更新';
@@ -4401,10 +4451,13 @@
                 return UPD_ORDER[v] ? v : 'gitee';   // 默认 Gitee
             } catch (e) { return 'gitee'; }
         };
-        // 跳转的下载页也跟着选：gitee 用镜像地址，github 用原地址
-        const updatePageUrl = () => (updSource() === 'github' ? UPDATE_URL : UPDATE_URL_FALLBACK);
+        // 跳转的下载页跟着渠道/源走：稳定版固定 stable 分支，最新版按更新源
+        const updatePageUrl = () => {
+            if (activeChannel() === 'stable') return UPDATE_URL_STABLE;
+            return updSource() === 'github' ? UPDATE_URL : UPDATE_URL_FALLBACK;
+        };
         const remoteVersion = async () => {
-            const order = UPD_ORDER[updSource()];
+            const order = activeChannel() === 'stable' ? [UPDATE_URL_STABLE] : UPD_ORDER[updSource()];
             let txt, lastErr = null;
             for (const url of order) {
                 try {

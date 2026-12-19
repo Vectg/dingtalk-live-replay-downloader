@@ -2,7 +2,7 @@
 
 [![Tampermonkey](https://img.shields.io/badge/Tampermonkey-userscript-blue)](https://www.tampermonkey.net/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-4.2.1-informational)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-4.3.0-informational)](CHANGELOG.md)
 
 Download DingTalk live replays in the browser without logging in. Open a replay page and save it as MP4 or TS.
 
@@ -33,17 +33,27 @@ Download DingTalk live replays in the browser without logging in. Open a replay 
 ## Installation
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/).
-2. Open either Raw URL to install (GitHub or Gitee mirror):
+2. Pick a channel and open its Raw URL to install (switch later in 更多设置 → 更新渠道):
+
+   **Stable (recommended)**
+
+   ```
+   https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+   ```
+
+   **Latest**
 
    ```
    https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
    ```
 
+   If GitHub raw is slow, use the Gitee mirror (Latest):
+
    ```
    https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
    ```
 
-   `@updateURL` / `@downloadURL` are included, so Tampermonkey can auto-check for updates after installation.
+   Stable is updated only after confirmation; Latest ships every release. `@updateURL` / `@downloadURL` point to the selected channel branch, so Tampermonkey auto-updates within that channel.
 
 3. On Edge / Chrome, enable **"Allow user scripts"** in the extension details.
 
