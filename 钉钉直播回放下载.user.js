@@ -19,8 +19,8 @@
 // @connect      lv.dingtalk.com
 // @connect      dtliving-sz.dingtalk.com
 // @connect      dtlive-sz.dingtalk.com
-// @updateURL    https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
-// @downloadURL  https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+// @updateURL    https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+// @downloadURL  https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
 // @homepageURL  https://github.com/Vectg/dingtalk-live-replay-downloader
 // @supportURL   https://github.com/Vectg/dingtalk-live-replay-downloader/issues
 // ==/UserScript==
@@ -43,8 +43,8 @@
     // dir/out 往任意路径写文件.
     const ARIA2_HOST_DEF = '127.0.0.1';
     const ARIA2_PORT_DEF = 6801;
-    const UPDATE_URL = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
-    const UPDATE_URL_FALLBACK = 'https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
+    const UPDATE_URL = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
+    const UPDATE_URL_FALLBACK = 'https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js';
     const BATCH_PAGE_URL = 'https://n.dingtalk.com/dingding/live-room/index.html?batch=1';
     const VERSION = (() => {
         try { return (GM_info && GM_info.script && GM_info.script.version) || '未知'; }

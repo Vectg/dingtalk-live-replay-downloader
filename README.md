@@ -36,7 +36,7 @@
 2. 打开 Raw 地址触发安装（GitHub 或 Gitee 镜像二选一）：
 
    ```
-   https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+   https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/stable/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
    ```
 
    ```

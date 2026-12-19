@@ -1630,9 +1630,9 @@ section('智能调度');
     {
         const { SRC_PATH } = require('./extract.js');
         const raw = fs.readFileSync(SRC_PATH, 'utf8');
-        ok(/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/main\//.test(raw),
+        ok(/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/(main|stable)\//.test(raw),
             '@updateURL 改回 GitHub raw');
-        ok(/@downloadURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/main\//.test(raw),
+        ok(/@downloadURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/(main|stable)\//.test(raw),
             '@downloadURL 改回 GitHub raw');
         ok(raw.indexOf('const wasFound = !!UPD.found;') >= 0 &&
             raw.indexOf('每次点击都重新查一次') >= 0 &&
