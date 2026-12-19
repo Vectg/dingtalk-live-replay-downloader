@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.1.2
+// @version      4.1.3
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -18,8 +18,8 @@
 // @connect      lv.dingtalk.com
 // @connect      dtliving-sz.dingtalk.com
 // @connect      dtlive-sz.dingtalk.com
-// @updateURL    https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
-// @downloadURL  https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+// @updateURL    https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
+// @downloadURL  https://raw.githubusercontent.com/Vectg/dingtalk-live-replay-downloader/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
 // @homepageURL  https://github.com/Vectg/dingtalk-live-replay-downloader
 // @supportURL   https://github.com/Vectg/dingtalk-live-replay-downloader/issues
 // ==/UserScript==
@@ -795,7 +795,32 @@
             if (wantRes) {
                 const hit = variants.find((v) => v.res === wantRes);
                 if (hit) pick = hit;
-                else appendLog('   找不到分辨率 ' + wantRes + ', 回落最高带宽 ' + pick.bandwidth + ' bps');
+                else {
+                    // 没有精确档位时选最接近的真实档位；若目标低于自动档，只在更低的
+                    // 真实档位里挑，避免目标 960x540 反而匹配到 1280x720 自动档.
+                    const areaOf = (res) => {
+                        const m = /^(\d+)x(\d+)$/.exec(String(res || ''));
+                        return m ? parseInt(m[1], 10) * parseInt(m[2], 10) : 0;
+                    };
+                    const wantArea = areaOf(wantRes);
+                    const autoArea = areaOf(variants[0].res) ||
+                        variants.reduce((mx, v) => Math.max(mx, areaOf(v.res)), 0);
+                    let cands = variants;
+                    if (wantArea && autoArea && wantArea < autoArea) {
+                        const smaller = variants.filter((v) => {
+                            const a = areaOf(v.res);
+                            return a > 0 && a < autoArea;
+                        });
+                        if (smaller.length) cands = smaller;
+                    }
+                    const near = pickResVariant(cands, wantRes, 0, 0);
+                    if (near) {
+                        pick = near;
+                        appendLog('   没有精确的 ' + wantRes + ' 档位, 使用最接近的 ' + pick.res + ' ' + pick.bandwidth + ' bps');
+                    } else {
+                        appendLog('   找不到分辨率 ' + wantRes + ', 回落最高带宽 ' + pick.bandwidth + ' bps');
+                    }
+                }
             }
             appendLog('   多码率 ' + variants.length + ' 档, 选择 ' +
                 (pick.res || '未标注分辨率') + ' · ' + pick.bandwidth + ' bps');
@@ -3719,17 +3744,58 @@
         notifySndChk.addEventListener('change', syncNotifyFlags);
         syncNotifyFlags();
 
-        // 分辨率：默认自动（原始=最高带宽）；预取后回填各档位，切换即重新预取
+        // 分辨率：默认自动（原始=最高带宽）；只有存在更低真实档位时才列出
+        // 更低的真实档位 + 常用分辨率 + 自定义入口，单码率只有「自动」.
         const resSel = $('dlr-res');
-        // 上次保存的分辨率：此刻下拉里只有「自动」一个 option，直接写 value 无效，
-        // 必须等 fillResOptions 把真实档位填进去后再恢复；同时它也是自定义取消时的回退值.
         let lastValidRes = '';
         try { const rv = GM_getValue('dlr_res'); if (rv) lastValidRes = String(rv); } catch (e) { }
+        const COMMON_RES = [
+            { w: 3840, h: 2160 }, { w: 2560, h: 1440 }, { w: 1920, h: 1080 },
+            { w: 1600, h: 900 }, { w: 1280, h: 720 }, { w: 960, h: 540 },
+            { w: 854, h: 480 }, { w: 640, h: 360 }, { w: 480, h: 270 },
+        ];
+        const parseResPair = (res) => {
+            const m = /^(\d+)x(\d+)$/.exec(String(res || ''));
+            if (!m) return null;
+            const w = parseInt(m[1], 10), h = parseInt(m[2], 10);
+            return (w > 0 && h > 0) ? { w: w, h: h } : null;
+        };
+        // 自动档对应的原始分辨率：单码率用探测结果，多码率取最高带宽变体
+        const autoResInfo = (variants, resInfo) => {
+            if (resInfo && resInfo.width > 0 && resInfo.height > 0) {
+                return { w: resInfo.width, h: resInfo.height };
+            }
+            const vs = variants || [];
+            if (!vs.length) return null;
+            const top = parseResPair(vs[0].res);
+            if (top) return top;
+            let best = null;
+            vs.forEach((v) => {
+                const p = parseResPair(v.res);
+                if (p && (!best || p.w * p.h > best.w * best.h)) best = p;
+            });
+            return best;
+        };
+        // 只返回真实存在且严格小于自动分辨率的档位；没有更低的真实档位就返回空
+        const lowerRealVariants = (variants, resInfo) => {
+            const auto = autoResInfo(variants, resInfo);
+            const autoArea = auto ? auto.w * auto.h : 0;
+            const out = [];
+            (variants || []).forEach((v) => {
+                const p = parseResPair(v.res);
+                if (!p) return;
+                if (autoArea && p.w * p.h >= autoArea) return;
+                if (out.some((x) => x.res === v.res)) return;
+                out.push(v);
+            });
+            return out;
+        };
         const fillResOptions = (variants, resInfo) => {
             if (!resSel) return;
             const cur = resSel.value || lastValidRes;
-            const autoText = resInfo
-                ? '自动 (原始分辨率 ' + resInfo.width + '×' + resInfo.height + ')'
+            const auto = autoResInfo(variants, resInfo);
+            const autoText = auto
+                ? '自动 (原始分辨率 ' + auto.w + '×' + auto.h + ')'
                 : '自动 (原始分辨率)';
             resSel.innerHTML = '';
             const addOpt = (val, text) => {
@@ -3738,28 +3804,56 @@
                 resSel.appendChild(o);
             };
             addOpt('', autoText);
-
-            // 只列播放列表里真实存在的档位；单码率 TS 没有别的档位，不能摆出
-            // 960x540/640x360 这类实际下不到的「假选项」.
-            const declared = (variants || []).filter((v) => v.res);
-            declared.forEach((v) => {
-                addOpt(v.res, v.res + ' · ' + Math.round(v.bandwidth / 1000) + ' kbps');
-            });
-            if (declared.length) addOpt(CUSTOM_RES, '自定义... (手动输入宽×高)');
-            resSel.value = cur;   // 恢复保存值/当前值（不存在则回落"自动"）
+            const lower = lowerRealVariants(variants, resInfo);
+            if (lower.length) {
+                lower.forEach((v) => {
+                    addOpt(v.res, v.res + ' · ' + Math.round(v.bandwidth / 1000) + ' kbps');
+                });
+                // 常用分辨率只列严格小于自动档、且未被真实档位覆盖的项
+                const autoArea = auto ? auto.w * auto.h : 0;
+                COMMON_RES.forEach((c) => {
+                    const key = c.w + 'x' + c.h;
+                    if (autoArea && c.w * c.h >= autoArea) return;
+                    if (lower.some((v) => v.res === key)) return;
+                    addOpt(key, key);
+                });
+                addOpt(CUSTOM_RES, '自定义... (手动输入宽×高)');
+            }
+            resSel.value = cur;
             if (resSel.value !== cur) resSel.value = '';
+            // 保存的常用分辨率不是精确档位时，映射到最接近的真实低档位
+            if (resSel.value && resSel.value !== CUSTOM_RES && lower.length &&
+                !lower.some((v) => v.res === resSel.value)) {
+                const hit = pickResVariant(lower, resSel.value, 0, 0);
+                resSel.value = hit ? hit.res : '';
+            }
             lastValidRes = resSel.value;
+            try { GM_setValue('dlr_res', resSel.value); } catch (e) { }
         };
         resSel.addEventListener('change', () => {
-            // 「自定义…」不直接用：弹输入框，校验后换成真实档位值存回去.
-            // 用 prompt 而不是自造弹窗：少一份焦点/无障碍处理，浏览器原生足够.
+            const variants = (prepCache && prepCache.parsed && prepCache.parsed.variants) || [];
+            const resInfo = prepCache && prepCache.resInfo;
+            const auto = autoResInfo(variants, resInfo);
+            const lower = lowerRealVariants(variants, resInfo);
+            const pickLower = (want) => {
+                if (!lower.length) return null;
+                return lower.find((v) => v.res === want) || pickResVariant(lower, want, 0, 0);
+            };
+            const showPicked = (hit, requested) => {
+                if (hit.res !== requested) {
+                    setStatus('[info] 播放列表里没有 ' + requested + ', 实际使用最接近的档位 ' +
+                        hit.res + ' (' + Math.round(hit.bandwidth / 1000) + ' kbps)');
+                } else {
+                    setStatus('[info] 已选择 ' + hit.res +
+                        ' (' + Math.round(hit.bandwidth / 1000) + ' kbps)');
+                }
+            };
             if (resSel.value === CUSTOM_RES) {
-                const cur = (prepCache && prepCache.resInfo)
-                    ? (prepCache.resInfo.width + 'x' + prepCache.resInfo.height) : '';
+                const cur = auto ? (auto.w + 'x' + auto.h) : '';
                 let typed = '';
                 try {
                     typed = window.prompt(
-                        '输入想要的分辨率（宽x高），只列出不超过原始分辨率的档位：\n' +
+                        '输入想要的分辨率（宽x高），不能高于原始分辨率：\n' +
                         '例如 1280x720', cur);
                 } catch (e) { typed = null; }
                 if (!typed) {          // 取消 → 回到之前的有效值
@@ -3774,27 +3868,36 @@
                     resSel.value = lastValidRes || '';
                     return;
                 }
-                // 解析成播放列表里真实存在的档位；没有则如实说明并回落自动
-                const hit = pickResVariant(prepCache && prepCache.parsed && prepCache.parsed.variants,
-                    normalized,
-                    prepCache && prepCache.resInfo ? prepCache.resInfo.width : 0,
-                    prepCache && prepCache.resInfo ? prepCache.resInfo.height : 0);
-                if (!hit) {
-                    setStatus('[warn] 没有不超过原始分辨率且接近 ' + normalized + ' 的档位, 已回到"自动"', true);
-                    resSel.value = '';
-                    lastValidRes = '';
+                if (!lower.length) {
+                    setStatus('[warn] 当前回放没有更低的真实码率档位, 已回到"自动"', true);
+                    resSel.value = ''; lastValidRes = '';
                     try { GM_setValue('dlr_res', ''); } catch (e) { }
                     return;
                 }
-                resSel.value = hit.res;
-                // 播放列表里没有正好等于输入值的档位时必须说清楚——
-                // 否则用户以为下了 999x999，其实是 1280x720.
-                if (hit.res !== normalized) {
-                    setStatus('[info] 播放列表里没有 ' + normalized + ', 实际使用最接近的档位 ' +
-                        hit.res + ' (' + Math.round(hit.bandwidth / 1000) + ' kbps)');
+                const np = parseResPair(normalized);
+                const autoArea = auto ? auto.w * auto.h : 0;
+                if (np && autoArea && np.w * np.h >= autoArea) {
+                    // 自定义不低于自动档：直接使用自动（原始分辨率）
+                    resSel.value = '';
+                    lastValidRes = '';
+                    setStatus('[info] ' + normalized + ' 不低于原始分辨率 ' + auto.w + '×' + auto.h + ', 已使用自动');
                 } else {
-                    setStatus('[info] 已选择 ' + hit.res +
-                        ' (' + Math.round(hit.bandwidth / 1000) + ' kbps)');
+                    const hit = pickLower(normalized);
+                    if (!hit) {
+                        setStatus('[warn] 没有不超过原始分辨率且接近 ' + normalized + ' 的档位, 已回到"自动"', true);
+                        resSel.value = ''; lastValidRes = '';
+                        try { GM_setValue('dlr_res', ''); } catch (e) { }
+                        return;
+                    }
+                    resSel.value = hit.res;
+                    showPicked(hit, normalized);
+                }
+            } else if (resSel.value && lower.length) {
+                // 常用分辨率不一定有精确档位：先映射到最接近的真实低档位
+                if (!lower.some((v) => v.res === resSel.value)) {
+                    const wanted = resSel.value;
+                    const hit = pickLower(wanted);
+                    if (hit) { resSel.value = hit.res; showPicked(hit, wanted); }
                 }
             }
             lastValidRes = resSel.value;

@@ -2,7 +2,7 @@
 
 [![Tampermonkey](https://img.shields.io/badge/Tampermonkey-userscript-blue)](https://www.tampermonkey.net/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.2-informational)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.3-informational)](CHANGELOG.md)
 
 Download DingTalk live replays in the browser without logging in. Open a replay page and save it as MP4 or TS.
 
@@ -42,7 +42,7 @@ Download DingTalk live replays in the browser without logging in. Open a replay 
    https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
    ```
 
-   Automatic updates use the Gitee mirror.
+   `@updateURL` / `@downloadURL` are included, so Tampermonkey can auto-check for updates after installation.
 
 3. On Edge / Chrome, enable **"Allow user scripts"** in the extension details.
 

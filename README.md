@@ -2,7 +2,7 @@
 
 [![Tampermonkey](https://img.shields.io/badge/Tampermonkey-userscript-blue)](https://www.tampermonkey.net/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.2-informational)](CHANGELOG.md)
+[![Changelog](https://img.shields.io/badge/CHANGELOG-4.1.3-informational)](CHANGELOG.md)
 
 在浏览器内下载钉钉直播**回放**，无需登录钉钉账号. 打开回放页即可下载并保存为 MP4 或 TS.
 
@@ -42,7 +42,7 @@
    https://gitee.com/Vectg/dingtalk-live-replay-downloader/raw/main/%E9%92%89%E9%92%89%E7%9B%B4%E6%92%AD%E5%9B%9E%E6%94%BE%E4%B8%8B%E8%BD%BD.user.js
    ```
 
-   脚本通过 Gitee 镜像自动检查更新.
+   脚本带 `@updateURL` / `@downloadURL`，装过后可在 Tampermonkey 中自动检查更新.
 
 3. Edge / Chrome 还需在扩展详情中开启 **「允许用户脚本」**.
 

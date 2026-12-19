@@ -474,8 +474,8 @@ section('fetchAndParseM3u8（切片索引）');
 {
     function makeParser(playlistMap) {
         const log = [];
-        const { fetchAndParseM3u8, resolveUrl, parseAttributes } = loadFns(
-            ['fetchAndParseM3u8', 'resolveUrl', 'parseAttributes'],
+        const { fetchAndParseM3u8, resolveUrl, parseAttributes, pickResVariant } = loadFns(
+            ['fetchAndParseM3u8', 'resolveUrl', 'parseAttributes', 'pickResVariant'],
             {
                 getText: async (u) => {
                     if (!(u in playlistMap)) throw new Error('404 ' + u);
@@ -530,8 +530,8 @@ section('fetchAndParseM3u8（切片索引）');
     const mPick = await multi.parse('https://cdn/master.m3u8', 0, '1280x720');
     eq(mPick.segments[0].url, 'https://cdn/m0.ts', '指定分辨率 → 选中对应变体');
     const mMiss = await multi.parse('https://cdn/master.m3u8', 0, '999x999');
-    eq(mMiss.segments[0].url, 'https://cdn/h0.ts', '分辨率找不到 → 回落最高带宽');
-    ok(multi.log.some((m) => m.includes('找不到分辨率')), '找不到分辨率时写日志');
+    eq(mMiss.segments[0].url, 'https://cdn/m0.ts', '分辨率无精确档位 → 匹配最接近的真实低档位（1280x720）');
+    ok(multi.log.some((m) => m.includes('最接近')), '无精确档位时日志说明使用最接近档位');
 
     // --- AES-128 + IV ---
     const aes = makeParser({
@@ -1534,7 +1534,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.1\.2/.test(raw), '@version 已是 4.1.2');
+        ok(/@version\s+4\.1\.3/.test(raw), '@version 已是 4.1.3');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1548,7 +1548,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.1\.2/.test(raw), '@version 已是 4.1.2');
+        ok(/@version\s+4\.1\.3/.test(raw), '@version 已是 4.1.3');
     }
     section('极客风日志标签（v4.1.0）');
     {
@@ -1593,7 +1593,8 @@ section('智能调度');
             '队列检查并在结束时清 Q.cancel');
         ok(raw.indexOf("moreB.style.height = 'auto'") < 0 && raw.indexOf('const h = moreB.scrollHeight;') >= 0,
             '更多设置不再临时改 height:auto 测量');
-        ok(raw.indexOf('COMMON_RES') < 0, '不再列出实际不存在的常用分辨率');
+        ok(raw.indexOf('const lowerRealVariants = (variants, resInfo) => {') >= 0,
+            '常用分辨率仅基于更低真实档位');
         ok(raw.indexOf('const cur = resSel.value || lastValidRes;') >= 0 &&
             raw.indexOf("resSel.value = lastValidRes || '';") >= 0, '保存的分辨率在回填后恢复、取消回到有效值');
         ok(raw.indexOf("t.tagName === 'SELECT' || t.tagName === 'BUTTON'") >= 0,
@@ -1625,18 +1626,38 @@ section('智能调度');
         eq(Array.from(pk[0].slice(13, 18)), [0x21, 0x00, 0x05, 0xBF, 0x21],
             '1000ms → PTS 90000 ticks 且 4 个 marker 位均为 1');
     }
-    section('更新地址与版本刷新（v4.1.2）');
+    section('更新地址与版本刷新（v4.1.2/v4.1.3）');
     {
         const { SRC_PATH } = require('./extract.js');
         const raw = fs.readFileSync(SRC_PATH, 'utf8');
-        ok(/@updateURL\s+https:\/\/gitee\.com\/Vectg\/dingtalk-live-replay-downloader\/raw\/main\//.test(raw),
-            '@updateURL 指向 Gitee 镜像');
-        ok(/@downloadURL\s+https:\/\/gitee\.com\/Vectg\/dingtalk-live-replay-downloader\/raw\/main\//.test(raw),
-            '@downloadURL 指向 Gitee 镜像');
+        ok(/@updateURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/main\//.test(raw),
+            '@updateURL 改回 GitHub raw');
+        ok(/@downloadURL\s+https:\/\/raw\.githubusercontent\.com\/Vectg\/dingtalk-live-replay-downloader\/main\//.test(raw),
+            '@downloadURL 改回 GitHub raw');
         ok(raw.indexOf('const wasFound = !!UPD.found;') >= 0 &&
             raw.indexOf('每次点击都重新查一次') >= 0 &&
             raw.indexOf('UPD.found = null;') >= 0,
             '点击更新角标先重查远程版本，过期角标会被清除');
+    }
+    section('常用分辨率与自定义（v4.1.3）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(raw.indexOf('const COMMON_RES = [') >= 0 &&
+            raw.indexOf("{ w: 960, h: 540 }") >= 0 &&
+            raw.indexOf("{ w: 480, h: 270 }") >= 0,
+            '恢复常用分辨率清单');
+        ok(raw.indexOf('const lowerRealVariants = (variants, resInfo) => {') >= 0 &&
+            raw.indexOf('if (autoArea && p.w * p.h >= autoArea) return;') >= 0,
+            '只保留严格小于自动分辨率的真实档位');
+        ok(raw.indexOf('if (lower.length) {') >= 0 &&
+            raw.indexOf("addOpt(CUSTOM_RES, '自定义... (手动输入宽×高)');") >= 0,
+            '仅当存在更低真实档位时显示常用分辨率与自定义入口');
+        ok(raw.indexOf('if (autoArea && c.w * c.h >= autoArea) return;') >= 0 &&
+            raw.indexOf('不低于原始分辨率') >= 0,
+            '常用分辨率只列比自动小的项；自定义不低于自动时回自动');
+        ok(raw.indexOf('const near = pickResVariant(cands, wantRes, 0, 0);') >= 0,
+            '多码率无精确档位时匹配最接近的真实低档位');
     }
 
 }   // ← 关闭 async function main()

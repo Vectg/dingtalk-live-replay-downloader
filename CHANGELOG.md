@@ -3,6 +3,15 @@
 本文件记录本项目的所有 notable changes.
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/).
+## [4.1.3] - 2026-12-19
+### 修复
+- **更新地址改回 GitHub raw**: `@updateURL` / `@downloadURL` 从 Gitee 镜像改回 `raw.githubusercontent.com`, 与以前版本一致; 保留 v4.1.2 的点击角标重查远程版本逻辑.
+- **常用分辨率与自定义**: 多码率回放存在更低真实档位时, 下拉列出比自动档更小的真实档位、严格小于自动档的常用分辨率 (3840x2160…480x270) 及「自定义」入口; 单码率只有原始分辨率时只显示自动; 常用/自定义分辨率没有精确档位时匹配不超过原始分辨率且最接近的真实档位; 自定义不低于自动时回到自动.
+### 文档
+- README 安装说明同步为 GitHub raw 自动更新.
+### 测试
+- 版本断言同步至 4.1.3; 更新地址断言改回 GitHub raw; 新增常用分辨率/自定义与最近档位匹配断言 (589 条).
+
 ## [4.1.2] - 2026-12-19
 ### 修复
 - **Tampermonkey 自动更新地址**: `@updateURL` / `@downloadURL` 从 `raw.githubusercontent.com` 改为 Gitee 镜像. GitHub raw 在国内常不可达, 表现为面板能发现新版但油猴里的版本号一直停在旧版; 已安装旧版 (如 v3.6.6) 需手动重装一次 4.1.2, 之后走 Gitee 自动更新.
