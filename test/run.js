@@ -1534,7 +1534,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.2\.0/.test(raw), '@version 已是 4.2.0');
+        ok(/@version\s+4\.2\.1/.test(raw), '@version 已是 4.2.1');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1548,7 +1548,7 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.2\.0/.test(raw), '@version 已是 4.2.0');
+        ok(/@version\s+4\.2\.1/.test(raw), '@version 已是 4.2.1');
     }
     section('极客风日志标签（v4.1.0）');
     {
@@ -1674,6 +1674,10 @@ section('智能调度');
             '?batch=1 时进入批量页模式');
         ok(raw.indexOf('const BATCH_ZIP_LIMIT = 512 * 1024 * 1024;') >= 0, 'zip 超 512MB 自动改单独文件');
         ok(raw.indexOf('if (blobSink) {') >= 0, 'zip 模式通过 blobSink 收集成品');
+        ok(raw.indexOf("const appRoot = document.getElementById('Root');") >= 0 &&
+            raw.indexOf("if (appRoot) appRoot.style.display = 'none';") >= 0 &&
+            raw.indexOf("document.title = '钉钉直播回放批量下载';") >= 0,
+            '批量页隐藏钉钉 #Root 并设置标题');
 
         const { crc32Bytes, buildZipBlob } = loadFns(['crc32Bytes', 'buildZipBlob']);
         eq(crc32Bytes(new TextEncoder().encode('123456789')), 0xCBF43926, 'CRC32 标准校验值');

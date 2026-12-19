@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.2.0
+// @version      4.2.1
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -3577,10 +3577,21 @@
     const BATCH_ZIP_LIMIT = 512 * 1024 * 1024;
     function setupBatchPage() {
         if (document.getElementById('dlr-batch')) return;
+        // 隐藏钉钉 SPA 根节点（无 roomId/liveUuid 时它会显示「直播间不存在」并占满首屏）
+        const appRoot = document.getElementById('Root');
+        if (appRoot) appRoot.style.display = 'none';
         const pnl = document.getElementById('dlr-panel');
         if (pnl) pnl.style.display = 'none';
         const rg = document.getElementById('dlr-ring');
         if (rg) rg.style.display = 'none';
+        try {
+            document.title = '钉钉直播回放批量下载';
+            document.documentElement.style.background = '#0f1115';
+            document.body.style.background = '#0f1115';
+            document.body.style.overflow = 'auto';
+            document.documentElement.style.overflow = 'auto';
+            window.scrollTo(0, 0);
+        } catch (e) { }
         const style = document.createElement('style');
         style.id = 'dlr-batch-style';
         style.textContent = `
