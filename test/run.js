@@ -1373,6 +1373,7 @@ section('智能调度');
             const vars = {};
             return {
                 style: {
+                    top: o.styleTop || '',
                     setProperty: (k, v) => { vars[k] = v; },
                     removeProperty: (k) => { delete vars[k]; },
                     _vars: vars,
@@ -1433,6 +1434,15 @@ section('智能调度');
         syncFloatMaxH(p8);
         eq(p8.style._vars['--dlr-float-max-h'], '644px', '不传 innerH → 用 window.innerHeight');
         global.window.innerHeight = realIH;
+
+        // 收起态 .body 高 0：不能拿 48px 横条的外框反推 chrome（旧算法得出 120px，
+        // 展开后 .body 被 max-height 锁死 → 面板闪一下/跳一下）. 按定位锚点算展开上限.
+        const p9 = mkPanel({ rect: { top: 736, height: 48, bottom: 784 }, body: mkBody(0), classes: ['mini'] });
+        syncFloatMaxH(p9, 800);
+        eq(p9.style._vars['--dlr-float-max-h'], '756px', '收起态按 bottom 锚点算展开上限');
+        const p10 = mkPanel({ rect: { top: 100, height: 48, bottom: 148 }, body: mkBody(0), classes: ['mini'], styleTop: '100px' });
+        syncFloatMaxH(p10, 800);
+        eq(p10.style._vars['--dlr-float-max-h'], '656px', '收起态 top 锚定（拖过）按 top 算展开上限');
     }
     section('队列失败原因前缀剥离（v3.6.3）');
     {
@@ -1443,15 +1453,15 @@ section('智能调度');
         // 前缀从未被剥掉，队列失败原因带双重前缀。
         const { SRC_PATH } = require('./extract.js');
         const raw = fs.readFileSync(SRC_PATH, 'utf8');
-        ok(raw.indexOf("replace(/^❌\\s*失败\\s*[:：]\\s*/, '')") >= 0,
+        ok(raw.indexOf("replace(/^\\[err\\]\\s*失败\\s*[:：]\\s*/, '')") >= 0,
             '已发布脚本用的是半角+全角都认的前缀正则');
-        const strip = /^❌\s*失败\s*[:：]\s*/;
-        eq('❌ 失败: xxx'.replace(strip, ''), 'xxx', '半角冒号 → 前缀被剥掉');
-        eq('❌ 失败： xxx'.replace(strip, ''), 'xxx', '全角冒号 → 前缀被剥掉');
-        eq('❌ 失败 ：xxx'.replace(strip, ''), 'xxx', '冒号前有空格 → 前缀被剥掉');
+        const strip = /^\[err\]\s*失败\s*[:：]\s*/;
+        eq('[err] 失败: xxx'.replace(strip, ''), 'xxx', '半角冒号 → 前缀被剥掉');
+        eq('[err] 失败： xxx'.replace(strip, ''), 'xxx', '全角冒号 → 前缀被剥掉');
+        eq('[err] 失败 ：xxx'.replace(strip, ''), 'xxx', '冒号前有空格 → 前缀被剥掉');
         eq('xxx'.replace(strip, ''), 'xxx', '无前缀 → 原样返回');
-        eq('❌ 切片失败 (#12). 建议: xxx'.replace(strip, ''), '❌ 切片失败 (#12). 建议: xxx',
-            '别的 ❌ 文案不被误剥');
+        eq('[err] 切片失败 (#12). 建议: xxx'.replace(strip, ''), '[err] 切片失败 (#12). 建议: xxx',
+            '别的 [err] 文案不被误剥');
     }
 
     section('日志文案空格与空格快捷键（v3.6.4）');
@@ -1466,7 +1476,7 @@ section('智能调度');
         ok(raw.indexOf("const line = t + '  ' + String(msg);") >= 0, '日志行时间戳后有空格');
         ok(raw.indexOf("L.push(k.padEnd(14, ' ') + ': ' + v);") >= 0, '诊断报告键名用空格补齐');
         ok(raw.indexOf("new Error('HTTP ' + r.status + ' '") >= 0, 'HTTP 错误码前后有空格');
-        ok(raw.indexOf("setStatus('❌ ' + e.message, true);") >= 0, '❌ 后有空格');
+        ok(raw.indexOf("setStatus('[err] ' + e.message, true);") >= 0, '[err] 后有空格');
         ok(raw.indexOf("' · ' + fmtSpeed(speedBps)") >= 0, '进度标签 · 两侧有空格');
         ok(raw.indexOf("map((i) => '#' + i).join(' ')") >= 0, '失败片编号用空格分隔');
         ok(!/\+ '  (个|行|条|次|片)/.test(raw), '量词前不再是双空格');
@@ -1485,7 +1495,7 @@ section('智能调度');
             '悬浮态 .bin/.body 隐藏滚动条 (v3.6.5)');
         ok(raw.indexOf('#dlr-panel:not(.docked) .bin::-webkit-scrollbar,#dlr-panel:not(.docked) .body::-webkit-scrollbar{width:0;height:0;display:none}') >= 0,
             '悬浮态 webkit 滚动条隐藏 (v3.6.5)');
-        ok(/@version\s+4\.0\.0/.test(raw), '@version 已是 4.0.0');
+        ok(/@version\s+4\.1\.0/.test(raw), '@version 已是 4.1.0');
     }
     section('光环性能模式（v3.6.6）');
     {
@@ -1499,7 +1509,33 @@ section('智能调度');
             '性能模式 CSS 摘掉滤镜与动画 (v3.6.6)');
         ok(raw.indexOf('rg.classList.toggle(\'perf\', !!ringPerf.checked)') >= 0,
             '性能模式切换挂 perf 类 (v3.6.6)');
-        ok(/@version\s+4\.0\.0/.test(raw), '@version 已是 4.0.0');
+        ok(/@version\s+4\.1\.0/.test(raw), '@version 已是 4.1.0');
+    }
+    section('极客风日志标签（v4.1.0）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(raw.indexOf("pushHistory((isErr && !/^\\[[a-z0-9]+\\]/.test(raw) ? '[err] ' : '') + raw);") >= 0,
+            'setStatus 错误前缀改为 [err] 且不重复');
+        ok(raw.indexOf("content:'> '") >= 0, '状态栏前缀改为终端提示符 >');
+        ok(raw.indexOf("setStatus('[ok] 完成:'") >= 0, '完成状态使用 [ok] 标签');
+        ok(raw.indexOf("setStatus('[err] 失败:'") >= 0, '失败状态使用 [err] 标签');
+        const badEmoji = ['❌', '⚠', '✅', '💬', '⏸', '⏹', '⬇', '▶', '⏳', '🗑', '♻', '🔄', '📋', '📄', '🔌', '⏬', '✂', '🕘', '🏁', 'ℹ', '✓'];
+        const left = badEmoji.filter((c) => raw.indexOf(c) >= 0);
+        ok(left.length === 0, '脚本内不再残留旧 emoji 日志标记' + (left.length ? ': ' + left.join(' ') : ''));
+    }
+    section('收起展开动画修复（v4.1.0）');
+    {
+        const { SRC_PATH } = require('./extract.js');
+        const raw = fs.readFileSync(SRC_PATH, 'utf8');
+        ok(raw.indexOf("ex.style.height = 'auto'") < 0, '收起时不再把横条 height 临时改成 auto 测量');
+        ok(raw.indexOf('const h = ex.scrollHeight || 48;') >= 0, '横条高度直接读 scrollHeight');
+        ok(raw.indexOf("ex.style.height = h + 'px';") >= 0, '横条高度一次写入，不重启过渡');
+        ok(raw.indexOf("try { syncFloatMaxH(panel); } catch (e) { }\n        panel.classList.toggle('mini', miniState);") >= 0,
+            '先算悬浮上限再切 mini 类');
+        ok(raw.indexOf('#dlr-panel.mini .body{width:100%;') >= 0, '收起态 .body 不再单独补间 width');
+        ok(raw.indexOf('if (!hasRingRO && !ringRaf && ring.classList.contains(\'on\')) ringAnimLoop();') >= 0,
+            '有 ResizeObserver 时不再叠加 rAF 光环同步循环');
     }
 
 }   // ← 关闭 async function main()

@@ -3,6 +3,17 @@
 本文件记录本项目的所有 notable changes.
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/),
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/).
+## [4.1.0] - 2026-12-19
+### 变更
+- **日志与状态栏改为极客风纯文本标签**: 去掉日志/状态/通知里的 ✅ ❌ ⚠ 🔄 🗑 ♻ ✂ 📋 📄 💬 🔌 ⏳ ⏬ ⏹ ⏸ ▶ 🏁 🕘 ℹ ✓ 等 emoji, 统一替换为 `[ok]` / `[err]` / `[warn]` / `[info]` / `[run]` / `[resume]` / `[stop]` / `[pause]` / `[net]` / `[pre]` / `[cache]` / `[clip]` / `[aria2]` / `[export]` / `[chat]` / `[queue]` / `[update]` / `[clear]` / `[retry]` 等 ASCII 标签; 面板按钮与导出下拉同步去掉 emoji (改为 `[run]` / `[clear]` / `[pause]` / `[stop]` / `[rm]` / `[retry]` / `[diag]` / `[m3u8]` / `[chat]` / `[export]` / `[aria2]`), 收缩条图标改为 `DL`, 状态栏前缀改为终端提示符 `> `.
+- **错误前缀去重**: `setStatus` 只在原始文案没有 `[tag]` 标签时补 `[err] `, 展开历史不再出现双重前缀; 队列失败原因剥离正则同步改为 `/^\[err\]\s*失败\s*[:：]\s*/`.
+### 修复
+- **收起/展开动画卡顿与窗口闪动**: ① 去掉收起时把横条 `height` 临时改成 `auto` 再测量的 `setTimeout` (过渡途中改 `height` 会取消/重启过渡, 横条先闪一下再跳一下), 改为直接读 `scrollHeight` 一次写入; ② 展开前先按定位锚点算好 `--dlr-float-max-h` 再切 `.mini` (旧逻辑拿收起态 48px 几何反推, 上限被 120px 兜底锁死, 展开后 `.body` 卡在 120px 高度); ③ `.body` 不再单独补间 `width` / `border-width` / `border-radius`, `.expand` 不再补间恒定 `padding`, 收起态 `.body` 用 `width:100%` 跟随外壳; ④ 有 `ResizeObserver` 时不再叠加 rAF 光环同步循环, 避免过渡期间每帧双份强制布局.
+### 文档
+- **README 中英文拆分**: 中文保留在 `README.md`, 英文移至 `README.en.md`, 顶部语言切换改为文件互链; 同步日志标签说明.
+### 测试
+- 版本断言同步至 4.1.0; 新增极客风日志标签、旧 emoji 零残留、收起态悬浮上限与动画修复断言 (540 条).
+
 ## [4.0.0] - 2026-12-19
 ### 文档
 - **README 重写**: 中英文说明大幅精简, 去掉与 CHANGELOG 重复的逐版本修复史与实现细节, 按「功能 / 安装 / 使用 / 原理 / 开发 / 已知限制」重组; 修正过时表述, 补充 MP4 依赖运行时加载 mux.js 的限制说明.

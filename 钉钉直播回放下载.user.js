@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         钉钉直播回放下载器（免登录）
 // @namespace    dingtalk.live.replay
-// @version      4.0.0
+// @version      4.1.0
 // @description  钉钉直播回放下载器：免登录抓取 m3u8，支持 MP4(默认,已修时长/进度条)/TS、截取时长、面板内嵌侧栏(实验性)、发送到 aria2(实验性)、智能调度（贪心优先+并发自适应）、帧级精确截取(实验性)、下载队列、自定义分辨率、完成/失败通知与提示音、失败切片单独重试、导出 m3u8 与诊断日志、毛玻璃面板、收缩为图标、并发与重试、多码率、AES-128、fMP4、进度动画.
 // @author       agent
 // @license      MIT
@@ -219,7 +219,7 @@
             logBuffer.push(isErr ? raw + ' (面板未挂载)' : raw);
             return;
         }
-        pushHistory((isErr ? '❌ ' : '') + raw);
+        pushHistory((isErr && !/^\[[a-z0-9]+\]/.test(raw) ? '[err] ' : '') + raw);
         if (statusEl.classList.contains('hist')) return;   // 展开态由 pushHistory 渲染
         // 用 textContent/DOM 构造，不走 innerHTML —— 从根上免去 HTML 转义
         statusEl.textContent = '';
@@ -669,7 +669,7 @@
             return u8;
         } catch (e) {
             // 修补失败不影响产出文件（ffprobe 类播放器会重算），记录但不中断
-            try { appendLog('   ⚠ MP4 duration 修补失败: ' + e.message); } catch (e2) { }
+            try { appendLog('   [warn] MP4 duration 修补失败: ' + e.message); } catch (e2) { }
             return u8;
         }
     }
@@ -1136,6 +1136,24 @@
         }
         const r = panel.getBoundingClientRect();
         if (!r.height) return;            // 还没入 DOM，量到的全是 0
+        const vh = innerH || window.innerHeight;
+        // 收起态 .body 高 0：不能拿当前 rect 反推 chrome（会算出 48px 占用，上限被 120px 兜底
+        // 锁死，展开后 .body 只长到 120px 就卡住，看起来就是面板闪一下/跳一下）.
+        // 展开后的固定外框只有面板上下内边距 28px（.expand 此时高 0），按定位锚点算：
+        // 拖过的面板是 top 锚定，默认右下角面板是 bottom 锚定.
+        if (panel.classList.contains('mini')) {
+            const topAnchored = !!(panel.style && panel.style.top && panel.style.top !== 'auto');
+            const chrome = 28;
+            let cap;
+            if (topAnchored) {
+                cap = vh - Math.max(0, r.top) - chrome - 16;
+            } else {
+                const bottom = (typeof r.bottom === 'number' && isFinite(r.bottom)) ? r.bottom : vh - 16;
+                cap = bottom - chrome;
+            }
+            panel.style.setProperty('--dlr-float-max-h', Math.round(Math.max(120, cap)) + 'px');
+            return;
+        }
         const body = panel.querySelector('.body');
             // .body 之外那部分固定占用（展开条/头部/底栏/内边距）. 它和 .body 的高度无关，
             // 所以展开动画途中算出来的值也是准的 —— .body 变高不会反过来改变 chrome.
@@ -1144,7 +1162,7 @@
             // 面板是 fixed 且锚在视口内，r.top 就是它到视口顶的距离；
             // .body 往下最多长到视口底留 16px（与 CSS 默认页边距一致）.
             // top 夹到 0：面板被拖出视口上沿时不算出比视口还高的上限.
-            const cap = Math.max(120, (innerH || window.innerHeight) - Math.max(0, r.top) - chrome - 16);
+            const cap = Math.max(120, vh - Math.max(0, r.top) - chrome - 16);
         panel.style.setProperty('--dlr-float-max-h', Math.round(cap) + 'px');
     }
 
@@ -1550,10 +1568,7 @@
             padding:14px 16px;
             transition:grid-template-rows 280ms cubic-bezier(0.16,1,0.3,1),
                 opacity 200ms cubic-bezier(0.4,0,0.2,1),
-                padding 280ms cubic-bezier(0.16,1,0.3,1),
-                border-width 280ms cubic-bezier(0.16,1,0.3,1),
-                border-radius 280ms cubic-bezier(0.16,1,0.3,1),
-                width 280ms cubic-bezier(0.16,1,0.3,1)}
+                padding 280ms cubic-bezier(0.16,1,0.3,1)}
         /* 内容包裹层：grid-template-rows 从 1fr → 0fr 才能把 auto 高度平滑补间到 0 */
         /* v3.2.1: .bin 是真正的滚动区 —— 之前 overflow:hidden 把内容裁死
            (实测内容 530px / 可见 271px, 而 .body 的 scrollHeight==clientHeight 永不滚动),
@@ -1634,7 +1649,7 @@
             border-color:#2f3542;scrollbar-width:thin}
         #dlr-status.hist::after{content:'— 点击收起 —';display:block;text-align:center;
             color:#5a5f6b;font-size:10px;margin-top:4px}
-        #dlr-status:not(.hist)::before{content:'🕘 ';opacity:.55}
+        #dlr-status:not(.hist)::before{content:'> ';opacity:.55}
         #dlr-panel .err{color:#ff7a7a}
         /* 面板内嵌侧栏 (v3.2.0, 实验性): 面板是页签条父容器的流内最后一个子块,
            几何全交给 CSS —— 不用 JS 追 (v3.0.9 教训). 页签固定在上方永不被遮挡,
@@ -1812,7 +1827,7 @@
         #dlr-panel.mini{width:230px;padding:0;border-radius:12px}
         /* 底栏钉在 .body 后 (移出 .bin), 收起态必须整体隐藏, 否则 0fr 之上留 24px 幽灵条 */
         #dlr-panel.mini .foot{display:none}
-        #dlr-panel.mini .body{width:230px;border-radius:12px;
+        #dlr-panel.mini .body{width:100%;border-radius:12px;
             background:rgba(22,24,29,.85);
             grid-template-rows:0fr;opacity:0;padding:0;border-width:0;pointer-events:none}
         #dlr-panel.mini.frost .body{background:rgba(22,24,29,.55)}
@@ -1828,7 +1843,7 @@
             cursor:pointer;padding:0 12px;color:#d7d9de;font-size:12px;
             background:rgba(22,24,29,.92);border-radius:12px;
             transition:height 280ms cubic-bezier(0.16,1,0.3,1),
-                opacity 200ms ease-out,padding 280ms cubic-bezier(0.16,1,0.3,1)}
+                opacity 200ms ease-out}
         #dlr-panel .expand .ex-inner{display:flex;flex-direction:column;gap:7px;padding:9px 12px}
         #dlr-panel .expand .ex-row{display:flex;align-items:center;gap:7px;min-width:0}
         #dlr-panel .expand .lb{flex:1;min-width:0;white-space:nowrap;overflow:hidden;
@@ -1916,7 +1931,7 @@
     panel.innerHTML = `
         <div class="expand drag" id="dlr-exp" title="点击展开面板, 按住拖动可移动">
             <div class="ex-inner">
-                <div class="ex-row"><span class="ic">⬇</span><span class="lb" id="dlr-ex-title">钉钉直播回放下载</span></div>
+                <div class="ex-row"><span class="ic">DL</span><span class="lb" id="dlr-ex-title">钉钉直播回放下载</span></div>
                 <div class="ex-track"><div class="ex-bar" id="dlr-ex-bar"></div></div>
             </div>
         </div>
@@ -1935,8 +1950,8 @@
                     placeholder="队列(可选): 每行一个回放, 整段链接或 roomId liveUuid; 按顺序依次下载"></textarea>
             </div>
             <div class="row" id="dlr-queue-ctl" style="display:none">
-                <button id="dlr-queue-go" title="按队列顺序依次下载">▶ 开始队列</button>
-                <button id="dlr-queue-clear" title="清空队列">✕ 清空</button>
+                <button id="dlr-queue-go" title="按队列顺序依次下载">[run] 开始队列</button>
+                <button id="dlr-queue-clear" title="清空队列">[clear] 清空</button>
                 <span id="dlr-queue-info" class="tip" style="flex:1"></span>
             </div>
         </div>
@@ -1969,19 +1984,19 @@
         </div>
         <div class="sec"><div class="row"><button id="dlr-go" class="primary"><span id="dlr-spin"></span>下载本页回放</button></div></div>
         <div id="dlr-progress"><div class="bar"></div><div class="stripes"></div><div class="pct">0%</div></div>
-        <div id="dlr-status">就绪.</div>
+        <div id="dlr-status">[ok] 就绪.</div>
         <div id="dlr-ctl" class="row" style="display:none">
-            <button id="dlr-pause" title="暂停/继续下载">⏸ 暂停</button>
-            <button id="dlr-cancel" title="中断本次下载 (已下载的可保留)">⏹ 中断</button>
-            <button id="dlr-purge" title="删除全部已下载的切片缓存">🗑 删除已下载</button>
+            <button id="dlr-pause" title="暂停/继续下载">[pause] 暂停</button>
+            <button id="dlr-cancel" title="中断本次下载 (已下载的可保留)">[stop] 中断</button>
+            <button id="dlr-purge" title="删除全部已下载的切片缓存">[rm] 删除已下载</button>
         </div>
         <div id="dlr-retry-row" class="row" style="display:none">
-            <button id="dlr-retry" title="只重新下载上次失败的切片, 其余用缓存">♻ 只重试失败切片</button>
+            <button id="dlr-retry" title="只重新下载上次失败的切片, 其余用缓存">[retry] 只重试失败切片</button>
             <span id="dlr-retry-info" class="tip" style="flex:1"></span>
         </div>
         <div class="row">
-            <select id="dlr-export" title="选择要导出的内容"><option value="diag" selected>📋 诊断日志 (.txt)</option><option value="m3u8">📄 m3u8 播放列表 (.m3u8)</option><optgroup label="聊天记录 (实验性)"><option value="chat-txt">💬 聊天 .txt</option><option value="chat-json">💬 聊天 .json</option><option value="chat-csv">💬 聊天 .csv</option><option value="chat-html">💬 聊天 .html</option></optgroup></select>
-            <button id="dlr-export-go" title="导出下拉里选中的内容; 聊天记录需要登录态, 实验性">⬇ 导出</button>
+            <select id="dlr-export" title="选择要导出的内容"><option value="diag" selected>[diag] 诊断日志 (.txt)</option><option value="m3u8">[m3u8] 播放列表 (.m3u8)</option><optgroup label="聊天记录 (实验性)"><option value="chat-txt">[chat] 聊天 .txt</option><option value="chat-json">[chat] 聊天 .json</option><option value="chat-csv">[chat] 聊天 .csv</option><option value="chat-html">[chat] 聊天 .html</option></optgroup></select>
+            <button id="dlr-export-go" title="导出下拉里选中的内容; 聊天记录需要登录态, 实验性">[export] 导出</button>
         </div>
         <div class="sec">
             <div class="more-toggle" id="dlr-more-t" role="button" aria-expanded="false">更多设置<span class="mt-ic"></span></div>
@@ -2036,7 +2051,7 @@
                         <input type="text" id="dlr-aria2-dir" class="adir" placeholder="保存目录 (留空 = aria2 默认)" title="aria2 的保存目录; 留空则用 aria2 自己配置的 dir">
                     </div>
                     <div class="arow">
-                        <button id="dlr-aria2-test" title="调用 aria2.getVersion 探测本机 aria2 是否可达、密钥是否正确">🔌 测试连接</button>
+                        <button id="dlr-aria2-test" title="调用 aria2.getVersion 探测本机 aria2 是否可达、密钥是否正确">[aria2] 测试连接</button>
                     </div>
                     <div id="dlr-aria2-state"></div>
                     <div class="atip">实验性. aria2 不支持 m3u8, 逐条把切片 URL 交给它下载; 合成单文件用 ffmpeg -f concat.</div>
@@ -2424,7 +2439,7 @@
         }
         DL.running = true; DL.pause = false; DL.cancel = false;
         const ctl = $('dlr-ctl'); if (ctl) ctl.style.display = 'flex';
-        const pb = $('dlr-pause'); if (pb) pb.textContent = '⏸ 暂停';
+        const pb = $('dlr-pause'); if (pb) pb.textContent = '[pause] 暂停';
         panel.classList.add('dling');
         if (window.__ringShow) try { window.__ringShow(); } catch (e) {}
     }
@@ -2454,7 +2469,7 @@
         if (window.__ringHide) try { window.__ringHide(); } catch (e) {}
         DL.running = false; DL.pause = false; DL.cancel = false; DL.purge = false;
         const ctl = $('dlr-ctl'); if (ctl) ctl.style.display = 'none';
-        const pb = $('dlr-pause'); if (pb) pb.textContent = '⏸ 暂停';
+        const pb = $('dlr-pause'); if (pb) pb.textContent = '[pause] 暂停';
         if (!p) return;
         if (ok) {
             progressSet(100, '完成');
@@ -2667,7 +2682,7 @@
                     appendLog('   原始分辨率 ' + resInfo.width + '×' + resInfo.height +
                         ' (H.264 ' + profile + ' @' + (resInfo.levelIdc / 10).toFixed(1) + ')');
                 }
-            } catch (e) { appendLog('   ⚠ 分辨率探测失败: ' + e.message); }
+            } catch (e) { appendLog('   [warn] 分辨率探测失败: ' + e.message); }
         }
         prepCache = { key, at: Date.now(), token, model, parsed, resInfo };
         // 解析完成即后台预下载切片（v2.7.0）. 不 await：解析阶段就该返回，
@@ -2690,7 +2705,7 @@
         const segs = parsed.segments;
         const keyCache = {};
         let prevEnd = null;
-        appendLog('   ⏬ 开始后台预下载 ' + segs.length + ' 个切片（可随时中断, 不影响稍后正式下载）');
+        appendLog('   [pre] 开始后台预下载 ' + segs.length + ' 个切片（可随时中断, 不影响稍后正式下载）');
         let next = 0, failed = 0;
         const worker = async () => {
             for (;;) {
@@ -2712,14 +2727,14 @@
         try { await Promise.all([worker(), worker()]); } catch (e) { }
         pre.running = false;
         if (pre.stop) {
-            appendLog('   ⏹ 后台预下载已中断（已完成 ' + pre.want + '/' + pre.total + ' 片）');
+            appendLog('   [stop] 后台预下载已中断（已完成 ' + pre.want + '/' + pre.total + ' 片）');
             return;
         }
         if (pre.want >= pre.total) {
-            appendLog('   ✓ 后台预下载完成 ' + pre.want + ' 片 · ' + fmtBytes(pre.bytes) +
+            appendLog('   [ok] 后台预下载完成 ' + pre.want + ' 片 · ' + fmtBytes(pre.bytes) +
                 '，现在点下载只需合并保存');
         } else {
-            appendLog('   ⏬ 后台预下载完成 ' + pre.want + '/' + pre.total + ' 片 · ' +
+            appendLog('   [ok] 后台预下载完成 ' + pre.want + '/' + pre.total + ' 片 · ' +
                 fmtBytes(pre.bytes) + (failed ? '（' + failed + ' 片失败, 正式下载时会重试）' : ''));
         }
     }
@@ -2898,7 +2913,7 @@
             const frameClipUsable = frameClipWanted && !parsed.fmp4 && opts.clipFrom !== null;
             const segs = frameClipUsable ? parsed.segments : clip.segs;
             if (clip.range) {
-                appendLog('   ✂ 截取 ' + fmtTime(clip.range.from) + ' ~ ' + fmtTime(clip.range.to) +
+                appendLog('   [clip] 截取 ' + fmtTime(clip.range.from) + ' ~ ' + fmtTime(clip.range.to) +
                     ' → 切片对齐到 ' + fmtTime(clip.range.first) + ' ~ ' + fmtTime(clip.range.last) +
                     ' (' + clip.segs.length + '/' + parsed.segments.length + ' 切片)' +
                     (clip.range.clamped ? '; 结束时间超出总时长, 已自动截到回放末尾' : ''));
@@ -2924,16 +2939,16 @@
                     secret: arCfg.secret, cfg: arCfg,
                 });
                 if (r.skipped) {
-                    setStatus('⚠ 无法交给 aria2: ' + r.reason, true);
-                    appendLog('⚠ 已跳过浏览器内下载: ' + r.reason);
+                    setStatus('[warn] 无法交给 aria2: ' + r.reason, true);
+                    appendLog('[warn] 已跳过浏览器内下载: ' + r.reason);
                     progressDone(false);
                     diagRun(false, 'aria2 skipped: ' + r.reason, parsed.segments);
                     return;
                 }
                 const dirNote = arCfg.dir ? (' → ' + arCfg.dir) : ' (aria2 默认目录)';
-                setStatus('✅ 已推给 aria2: ' + r.gids + '/' + r.total + ' 个切片' + dirNote +
+                setStatus('[ok] 已推给 aria2: ' + r.gids + '/' + r.total + ' 个切片' + dirNote +
                     (r.failed ? (' · ' + r.failed + ' 条失败: ' + r.firstErr) : ''), r.failed > 0);
-                appendLog('⬇ aria2 已接管本次下载: ' + r.gids + '/' + r.total + ' 个切片 (' + r.batches + ' 批)' + dirNote);
+                appendLog('[aria2] 已接管本次下载: ' + r.gids + '/' + r.total + ' 个切片 (' + r.batches + ' 批)' + dirNote);
                 if (r.gids) {
                     appendLog('   文件名形如 ' + r.firstName + ' ... ' + r.lastName +
                         '; 合成单个文件: ffmpeg -f concat -safe 0 -i list.txt -c copy out.mp4');
@@ -2983,7 +2998,7 @@
                         if (hit.datas[i]) { datas[i] = hit.datas[i]; resumed++; resumedBytes += datas[i].length; }
                     }
                     if (resumed) {
-                        appendLog('   ⏬ 命中后台预下载，已就绪 ' + resumed + '/' + segs.length +
+                        appendLog('   [cache] 命中后台预下载，已就绪 ' + resumed + '/' + segs.length +
                             ' 个切片 · ' + fmtBytes(resumedBytes) + '，无需重新下载');
                     }
                 }
@@ -2994,7 +3009,7 @@
                     if (partial.datas[i]) { datas[i] = partial.datas[i]; resumed++; resumedBytes += datas[i].length; }
                 }
                 if (resumed) {
-                    appendLog('   ♻ 命中断点缓存, 已恢复 ' + resumed + '/' + segs.length + ' 个切片');
+                    appendLog('   [cache] 命中断点缓存, 已恢复 ' + resumed + '/' + segs.length + ' 个切片');
                     // 上次留下的失败片号（若有）继续沿用，让「只重试」按钮跨轮次保持可见
                     const stillMissing = [];
                     for (let i = 0; i < segs.length; i++) if (!datas[i]) stillMissing.push(i + 1);
@@ -3016,7 +3031,7 @@
                             const missing = [];
                             for (let i = 0; i < segs.length; i++) if (!datas[i]) missing.push(i + 1);
                             lastFailed = missing.length ? missing : null;
-                            appendLog('   ♻ 命中跨会话断点缓存 (IndexedDB), 已恢复 ' +
+                            appendLog('   [cache] 命中跨会话断点缓存 (IndexedDB), 已恢复 ' +
                                 resumed + '/' + segs.length + ' 个切片');
                         }
                     }
@@ -3148,13 +3163,13 @@
                     partial = null;
                     lastFailed = null;
                     try { await idbClearPartial(); } catch (e) { }
-                    setStatus('🗑 已删除全部下载缓存 (' + gotCount + ' 片已放弃), 点下载将重新开始.');
+                    setStatus('[clear] 已删除全部下载缓存 (' + gotCount + ' 片已放弃), 点下载将重新开始.');
                 } else {
                     partial = { key: dlKey, datas: datas.slice() };
                     // 落盘 IndexedDB：刷新/关页后仍可断点续传
                     let persisted = false;
                     try { persisted = await idbPutPartial(dlKey, datas); } catch (e) { }
-                    setStatus('⏹ 已中断: 已下载 ' + done + '/' + segs.length +
+                    setStatus('[stop] 已中断: 已下载 ' + done + '/' + segs.length +
                         (persisted ? ' (已缓存到本地, 刷新后仍可断点续传)'
                                    : ' (已缓存, 点"下载本页回放"断点续传)'));
                 }
@@ -3175,7 +3190,7 @@
                 partial = { key: dlKey, datas: datas.slice(), failed: failures.slice() };
                 lastFailed = failures.map((f) => f.index);
                 try { await idbPutPartial(dlKey, datas); } catch (e) { }
-                appendLog('❌ ' + failures.length + '/' + segs.length + ' 切片失败: #' + first.index + ' ' + first.reason);
+                appendLog('[err] ' + failures.length + '/' + segs.length + ' 切片失败: #' + first.index + ' ' + first.reason);
                 appendLog('   好片 ' + (segs.length - failures.length) + ' 片已保留为断点缓存,' +
                     '点"下载本页回放"只重试这 ' + failures.length + ' 片');
                 throw new Error(failures.length + '/' + segs.length + ' 切片失败 (#' + first.index + ' ' + first.reason + '). 建议:' + advice);
@@ -3211,13 +3226,13 @@
                 partial = { key: dlKey, datas: datas.slice(), failed: badIdx.map((i) => ({
                     index: i, reason: '内容异常 (空或非 TS 结构)' })) };
                 lastFailed = badIdx.slice();
-                appendLog('❌ 完整性校验失败:' + list + ' 内容异常 (空数据或非 TS 结构)');
+                appendLog('[err] 完整性校验失败:' + list + ' 内容异常 (空数据或非 TS 结构)');
                 throw new Error('完整性校验失败:' + list + ' 内容异常 (空数据或非 TS 结构),' +
                     '其余 ' + (segs.length - badIdx.length) + '/' + segs.length +
                     ' 片已保留为断点缓存, 点"下载本页回放"只补这些切片.');
             }
             const okBytes = datas.reduce((s, d) => s + (d ? d.length : 0), 0);
-            appendLog('   ✅ 完整性校验通过:' + segs.length + '/' + segs.length +
+            appendLog('   [ok] 完整性校验通过:' + segs.length + '/' + segs.length +
                 ' 片 · ' + fmtBytes(okBytes) +
                 (parsed.fmp4 ? ' · fMP4' : ' · TS 同步字节正常'));
             partial = null;   // 全部下载成功，断点缓存失效
@@ -3237,11 +3252,11 @@
                     const segStarts = segs.map((sg) => sg.start || 0);
                     const r = clipFrames(datas, segs, segStarts, fromMs, toMs);
                     frameClipped = r;
-                    appendLog('   ✂ 帧级对齐到关键帧:' + fmtTime(r.startKeyframeSec) +
+                    appendLog('   [clip] 帧级对齐到关键帧:' + fmtTime(r.startKeyframeSec) +
                         ' 起, 共 ' + r.keyframes + ' 个关键帧可选' +
                         (r.injectedParams ? ' (已注入 SPS/PPS)' : ''));
                 } catch (e) {
-                    appendLog('   ⚠ 帧级截取失败 (' + e.message + '), 已退回切片对齐结果');
+                    appendLog('   [warn] 帧级截取失败 (' + e.message + '), 已退回切片对齐结果');
                     frameClipped = null;
                 }
             }
@@ -3282,19 +3297,19 @@
             progressSet(P.save, '保存');
             appendLog('⑥ 保存文件 ...');
             await downloadBlob(blob, outName);
-            setStatus('✅ 完成:' + outName + ' (已存入浏览器默认下载文件夹)');
+            setStatus('[ok] 完成:' + outName + ' (已存入浏览器默认下载文件夹)');
             progressDone(true);
             diagRun(true, outName + ' · ' + fmtBytes(blob.size) + ' · ' + segs.length + ' 片');
             lastRunResult = { ok: true, name: outName };
-            notify('钉钉回放下载完成', outName + ' · ' + fmtBytes(blob.size), true);
+            notify('[ok] 钉钉回放下载完成', outName + ' · ' + fmtBytes(blob.size), true);
         } catch (err) {
-            setStatus('❌ 失败:' + err.message, true);
+            setStatus('[err] 失败:' + err.message, true);
             progressDone(false);
             diagRun(false, String(err.message || '').split('\n')[0],
                 lastFailed && lastFailed.length ? ('待重试片号: #' + lastFailed.slice(0, 30).join(' #')) : '');
             // 失败通知正文压到一行：系统通知窗口窄，整段错误详情留给面板历史
             const brief = String(err.message || '').split('\n')[0];
-            notify('钉钉回放下载失败', brief.length > 120 ? brief.slice(0, 120) + '...' : brief, false);
+            notify('[err] 钉钉回放下载失败', brief.length > 120 ? brief.slice(0, 120) + '...' : brief, false);
         } finally {
             // 兜底复位：progressDone() 里有一堆 DOM 操作（进度条/spinner/光环），
             // 万一它自己抛错，DL.running 会永远停在 true —— 之后空格/Esc 快捷键全部
@@ -3305,7 +3320,7 @@
             pre.running = false;
             try { panel.classList.remove('dling'); } catch (e) { }
             try { const c = $('dlr-ctl'); if (c) c.style.display = 'none'; } catch (e) { }
-            try { const pb = $('dlr-pause'); if (pb) pb.textContent = '⏸ 暂停'; } catch (e) { }
+            try { const pb = $('dlr-pause'); if (pb) pb.textContent = '[pause] 暂停'; } catch (e) { }
             goBtn.disabled = false;
             // 失败则亮出「只重试」按钮，成功/中断则按 lastFailed 现状刷新
             try { window.__renderRetryRow && window.__renderRetryRow(); } catch (e) { }
@@ -3424,9 +3439,12 @@
         // 起停仍看面板自身的过渡，但**忽略子元素冒泡来的事件**，
         // 否则短过渡的子元素会提前把循环停掉（就是原来那个 bug）.
         const panelIsTransitioning = (e) => (e.target === panel);
+        const hasRingRO = (typeof ResizeObserver === 'function');
         const ringAnimStart = (e) => {
             if (!panelIsTransitioning(e)) return;
-            if (!ringRaf && ring.classList.contains('on')) ringAnimLoop();
+            // 有 ResizeObserver 时它每帧都会回调 syncRing，不再叠一层 rAF 循环：
+            // 两份同步会在过渡期间重复读 rect（强制布局），4K 上白白加重卡顿.
+            if (!hasRingRO && !ringRaf && ring.classList.contains('on')) ringAnimLoop();
         };
         const ringAnimStop = (e) => {
             if (!panelIsTransitioning(e)) return;
@@ -3443,7 +3461,7 @@
         // ResizeObserver 兜住所有「不触发面板自身 transition」的尺寸变化.
         // 它在过渡进行中也会连续触发，与 rAF 循环互补；两者同时存在也无害
         // （syncRing 幂等，只是重复写同样的一组属性）.
-        if (typeof ResizeObserver === 'function') {
+        if (hasRingRO) {
             try {
                 const ro = new ResizeObserver(() => {
                     if (ring.classList.contains('on')) syncRing();
@@ -3658,7 +3676,7 @@
                 try {
                     normalized = parseResInput(typed);
                 } catch (e) {
-                    setStatus('❌ ' + e.message, true);
+                    setStatus('[err] ' + e.message, true);
                     resSel.value = lastValidRes;
                     return;
                 }
@@ -3668,7 +3686,7 @@
                     prepCache && prepCache.resInfo ? prepCache.resInfo.width : 0,
                     prepCache && prepCache.resInfo ? prepCache.resInfo.height : 0);
                 if (!hit) {
-                    setStatus('⚠ 没有不超过原始分辨率且接近 ' + normalized + ' 的档位, 已回到"自动"', true);
+                    setStatus('[warn] 没有不超过原始分辨率且接近 ' + normalized + ' 的档位, 已回到"自动"', true);
                     resSel.value = '';
                     try { GM_setValue('dlr_res', ''); } catch (e) { }
                     return;
@@ -3677,10 +3695,10 @@
                 // 播放列表里没有正好等于输入值的档位时必须说清楚——
                 // 否则用户以为下了 999x999，其实是 1280x720.
                 if (hit.res !== normalized) {
-                    setStatus('ℹ 播放列表里没有 ' + normalized + ', 实际使用最接近的档位 ' +
+                    setStatus('[info] 播放列表里没有 ' + normalized + ', 实际使用最接近的档位 ' +
                         hit.res + ' (' + Math.round(hit.bandwidth / 1000) + ' kbps)');
                 } else {
-                    setStatus('ℹ 已选择 ' + hit.res +
+                    setStatus('[info] 已选择 ' + hit.res +
                         ' (' + Math.round(hit.bandwidth / 1000) + ' kbps)');
                 }
             }
@@ -3690,7 +3708,7 @@
             let p = null;
             try { p = parseUrl(($('dlr-url').value || '').trim() || location.href); } catch (e) { }
             if (p && prefetch.checked) {
-                setStatus('⏳ 已切换分辨率, 重新预取...');
+                setStatus('[net] 已切换分辨率, 重新预取...');
                 // 自定义档位的「实际用了哪一档」提示要留在历史里，
                 // 否则会被下面这条「就绪」覆盖掉，用户就不知道自己填的值被换掉了
                 const picked = resSel.value;
@@ -3699,9 +3717,9 @@
                     if (fillResOptions) fillResOptions(prepCache.parsed.variants, prepCache.resInfo);
                     const res = prepCache.parsed.segments.length + ' 个切片';
                     const pickedLabel = picked ? ',' + picked : '';
-                    setStatus('✅ 就绪 · ' + (prepCache.model.title || '未命名') +
+                    setStatus('[ok] 就绪 · ' + (prepCache.model.title || '未命名') +
                         ' · ' + res + pickedLabel + ', 可开始下载');
-                }).catch((e) => setStatus('⚠ 预取失败:' + e.message, true));
+                }).catch((e) => setStatus('[warn] 预取失败:' + e.message, true));
             }
         });
 
@@ -3758,7 +3776,7 @@
             updSrcSel.addEventListener('change', () => {
                 try { GM_setValue('dlr_updsrc', updSrcSel.value); } catch (e) { }
                 const label = updSrcSel.options[updSrcSel.selectedIndex].textContent.split(' (')[0];
-                setStatus('ℹ 更新源已切换为 ' + label + ', 正在重新检查...');
+                setStatus('[info] 更新源已切换为 ' + label + ', 正在重新检查...');
                 // 立即按新源重查一次：换源后继续拿旧源的结论没有意义.
                 // remoteVersion / UPD 在下方定义，这里用 setTimeout 延到本轮之后.
                 setTimeout(async () => {
@@ -3766,13 +3784,13 @@
                         const v = await remoteVersion();
                         if (compareVersions(v, VERSION) > 0) {
                             showFound(v);
-                            setStatus('🔄 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
+                            setStatus('[update] 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
                         } else {
-                            setStatus('✅ 已是最新版 v' + VERSION + ' (更新源:' + label + ')');
+                            setStatus('[ok] 已是最新版 v' + VERSION + ' (更新源:' + label + ')');
                             setUpd('已是最新');
                         }
                     } catch (e) {
-                        setStatus('⚠ 新更新源不可达:' + e.message, true);
+                        setStatus('[warn] 新更新源不可达:' + e.message, true);
                     }
                 }, 0);
             });
@@ -3840,7 +3858,7 @@
         upd.addEventListener('click', async () => {
             if (UPD.busy) return;
             if (UPD.found) {
-                setStatus('🔄 已打开更新页 v' + UPD.found + ' (当前 ' + VERSION + '), 在油猴里确认更新即可');
+                setStatus('[update] 已打开更新页 v' + UPD.found + ' (当前 ' + VERSION + '), 在油猴里确认更新即可');
                 window.open(updatePageUrl(), '_blank');
                 return;
             }
@@ -3851,14 +3869,14 @@
                 const v = await remoteVersion();
                 if (compareVersions(v, VERSION) > 0) {
                     showFound(v);
-                    setStatus('🔄 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
+                    setStatus('[update] 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
                 } else {
-                    setStatus('✅ 已是最新版 v' + VERSION);
+                    setStatus('[ok] 已是最新版 v' + VERSION);
                     setUpd('已是最新');
                     UPD.timer = setTimeout(() => setUpd(UPD_IDLE), 2600);
                 }
             } catch (e) {
-                setStatus('❌ 检查更新失败:' + e.message, true);
+                setStatus('[err] 检查更新失败:' + e.message, true);
                 setUpd('失败');
                 UPD.timer = setTimeout(() => setUpd(UPD_IDLE), 2600);
             } finally {
@@ -3878,12 +3896,12 @@
                     const v = await remoteVersion();
                     if (compareVersions(v, VERSION) > 0) {
                         showFound(v);
-                        quietLog('🔄 自动检查: 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
+                        quietLog('[update] 自动检查: 发现新版 ' + v + ' (当前 ' + VERSION + '), 点击"发现新版"跳转下载页');
                     } else {
-                        quietLog('检查更新: 已是最新版 v' + VERSION);
+                        quietLog('[ok] 检查更新: 已是最新版 v' + VERSION);
                     }
                 } catch (e) {
-                    quietLog('检查更新 (自动) 失败:' + e.message);
+                    quietLog('[warn] 检查更新 (自动) 失败:' + e.message);
                 } finally {
                     UPD.busy = false;
                 }
@@ -3893,6 +3911,9 @@
         // 收缩 / 展开：不用时缩成一个小图标，状态持久化
         // 宽度/内边距/圆角为定值可直接补间；内容用 opacity 淡出，高度随内容塌缩
         const applyMini = () => {
+        // 先按目标状态算上限再切 class：切完 class 立刻量到的是过渡起点（收起态 48px 高、
+        // .body 高 0），会把 --dlr-float-max-h 算成 120px 锁死展开高度.
+        try { syncFloatMaxH(panel); } catch (e) { }
         panel.classList.toggle('mini', miniState);
         // 收起/展开时重算内嵌高度下限 (收起态必须清零, 见 CSS 注释).
         try { if (window.__dockSyncHeight) window.__dockSyncHeight(); } catch (e) { }
@@ -3900,22 +3921,16 @@
         const ex = panel.querySelector('.expand');
         if (ex) {
             if (miniState) {
-                // 兜底 + 实测修正，同 setMore（实测失败时不能是空白）
                 ex.style.opacity = '1';
-                ex.style.height = '48px';
-                setTimeout(() => {
-                    const prevH = ex.style.height;
-                    ex.style.height = 'auto';
-                    const h = ex.scrollHeight;
-                    ex.style.height = prevH;
-                    if (h > 0) ex.style.height = h + 'px';
-                }, 0);
+                // 直接读内容高度，绝不把 height 临时改成 auto 再量：过渡途中改 height 会
+                // 取消/重启 280ms 过渡，横条先闪一下再跳一下. scrollHeight 在 height:0 +
+                // overflow:hidden 时同样返回内容高度，且只触发一次同步布局.
+                const h = ex.scrollHeight || 48;
+                ex.style.height = h + 'px';
             } else {
                 ex.style.opacity = '0';
                 ex.style.height = '0px';
             }
-            // 展开/收起改的是面板整体高度，上限跟着重算.
-            try { syncFloatMaxH(panel); } catch (e) { }
         }
     };
         // 归一化：'1'/1/true/'true' = 收缩，'0'/0/false/'false' = 展开，缺省 = 展开.
@@ -3976,33 +3991,33 @@
         pauseBtn && pauseBtn.addEventListener('click', () => {
             if (!DL.running) return;
             DL.pause = !DL.pause;
-            pauseBtn.textContent = DL.pause ? '▶ 继续' : '⏸ 暂停';
-            setStatus(DL.pause ? '⏸ 已暂停: 进度已保留, 点"▶ 继续"恢复下载'
-                              : '▶ 继续下载中...');
+            pauseBtn.textContent = DL.pause ? '[resume] 继续' : '[pause] 暂停';
+            setStatus(DL.pause ? '[pause] 已暂停: 进度已保留, 点「继续」恢复下载'
+                              : '[run] 继续下载中...');
         });
         const cancelBtn = $('dlr-cancel');
         cancelBtn && cancelBtn.addEventListener('click', () => {
             pre.stop = true;                 // 正式下载中断时，后台预下载也一并停掉
             if (!DL.running) {
-                appendLog('⏹ 已中断后台预下载');
+                appendLog('[stop] 已中断后台预下载');
                 return;
             }
             DL.cancel = true;
-            setStatus('⏹ 正在停止... (已下载切片会保留, 可断点续传)');
+            setStatus('[stop] 正在停止... (已下载切片会保留, 可断点续传)');
         });
         const purgeBtn = $('dlr-purge');
         purgeBtn && purgeBtn.addEventListener('click', () => {
             if (DL.running) {
                 DL.purge = true;
                 DL.cancel = true;
-                setStatus('🗑 正在清空全部已下载切片...');
+                setStatus('[clear] 正在清空全部已下载切片...');
             } else {
                 partial = null;
                 preReset(null, 0);            // 「删除已下载」同时清掉预下载缓存
                 lastFailed = null;
                 renderRetryRow();
                 idbClearPartial().catch(() => {});   // 非 async 回调，fire-and-forget
-                setStatus('🗑 下载缓存已清空, 下次下载将从头开始');
+                setStatus('[clear] 下载缓存已清空, 下次下载将从头开始');
             }
         });
 
@@ -4026,7 +4041,7 @@
         const retryBtn = $('dlr-retry');
         retryBtn && retryBtn.addEventListener('click', () => {
             if (DL.running || !lastFailed || !lastFailed.length) return;
-            setStatus('♻ 正在重试 ' + lastFailed.length + ' 个失败切片...');
+            setStatus('[retry] 正在重试 ' + lastFailed.length + ' 个失败切片...');
             $('dlr-go').click();     // 走同一条下载路径，partial 自动跳过好片
         });
         renderRetryRow();
@@ -4036,17 +4051,17 @@
         const runDiagExport = async (btn) => {
             const oldText = btn.textContent;
             btn.disabled = true;
-            btn.textContent = '⏳ 生成中...';
+            btn.textContent = '[run] 生成中...';
             try {
                 const text = buildDiagReport();
                 const filename = '钉钉回放下载-诊断-' + stamp() + '.txt';
                 // 前置 BOM：Windows 记事本不认无 BOM 的 UTF-8，中文会变乱码
                 const blob = new Blob(['\uFEFF' + text], { type:'text/plain;charset=utf-8' });
                 await downloadBlob(blob, filename);
-                appendLog('📋 诊断日志已导出:' + filename);
-                setStatus('📋 已导出诊断日志 ' + filename);
+                appendLog('[export] 诊断日志已导出:' + filename);
+                setStatus('[export] 已导出诊断日志 ' + filename);
             } catch (e) {
-                setStatus('❌ 导出诊断日志失败:' + e.message, true);
+                setStatus('[err] 导出诊断日志失败:' + e.message, true);
             } finally {
                 btn.disabled = false;
                 btn.textContent = oldText;
@@ -4057,12 +4072,12 @@
         // 必须等解析成功才有内容可导，所以没解析时给出明确提示而不是导出空文件.
         const runM3u8Export = async (btn) => {
             if (!prepCache || !prepCache.parsed || !(prepCache.parsed.segments || []).length) {
-                setStatus('⚠ 尚未解析到切片列表, 请先点"下载本页回放"或等预取完成', true);
+                setStatus('[warn] 尚未解析到切片列表, 请先点"下载本页回放"或等预取完成', true);
                 return;
             }
             const oldText = btn.textContent;
             btn.disabled = true;
-            btn.textContent = '⏳ 生成中...';
+            btn.textContent = '[run] 生成中...';
             try {
                 const title = (prepCache.model && prepCache.model.title) || 'replay';
                 const text = buildM3u8(prepCache.parsed, title);
@@ -4071,12 +4086,12 @@
                 const blob = new Blob([text], { type: 'application/vnd.apple.mpegurl;charset=utf-8' });
                 await downloadBlob(blob, filename);
                 const n = prepCache.parsed.segments.length;
-                appendLog('📄 已导出 m3u8:' + filename + ' (' + n + ' 片' +
+                appendLog('[export] 已导出 m3u8:' + filename + ' (' + n + ' 片' +
                     (prepCache.parsed.encrypted ? ' · AES-128' : '') +
                     (prepCache.parsed.fmp4 ? ' · fMP4' : '') + ')');
-                setStatus('📄 已导出 ' + filename + ' (' + n + ' 片)');
+                setStatus('[export] 已导出 ' + filename + ' (' + n + ' 片)');
             } catch (e) {
-                setStatus('❌ 导出 m3u8 失败:' + e.message, true);
+                setStatus('[err] 导出 m3u8 失败:' + e.message, true);
             } finally {
                 btn.disabled = false;
                 btn.textContent = oldText;
@@ -4109,11 +4124,11 @@
             arOnChk.addEventListener('change', () => {
                 window.__aria2Enabled = arOnChk.checked;
                 try { GM_setValue('dlr_aria2_on', arOnChk.checked); } catch (e) { }
-                arSetState(arOnChk.checked ? '已开启: 之后的所有下载都交给 aria2' : '');
+                arSetState(arOnChk.checked ? '[aria2] 已开启: 之后的所有下载都交给 aria2' : '');
                 arSyncBox();
                 appendLog(arOnChk.checked
-                    ? '⬇ 已开启「下载交给 aria2」, 之后所有下载任务改由本机 aria2 执行'
-                    : '⬇ 已关闭「下载交给 aria2」, 下载回到浏览器内');
+                    ? '[aria2] 已开启「下载交给 aria2」, 之后所有下载任务改由本机 aria2 执行'
+                    : '[aria2] 已关闭「下载交给 aria2」, 下载回到浏览器内');
             });
         }
 
@@ -4142,7 +4157,7 @@
             const cfg = arConfig();
             arSave();
             arTest.disabled = true;
-            arSetState('正在连接 ' + cfg.host + ':' + cfg.port + ' ...');
+            arSetState('[aria2] 正在连接 ' + cfg.host + ':' + cfg.port + ' ...');
             try {
                 const params = [];
                 if (cfg.secret) params.push('token:' + cfg.secret);
@@ -4151,12 +4166,12 @@
                 const ver = (body.result && body.result.version) || '未知';
                 const enabled = (body.result && body.result.enabledFeatures) || [];
                 // 数字型字段一律是字符串 (aria2 实测), 所以 split 出现就是支持
-                arSetState('✅ 已连接 aria2 ' + ver +
+                arSetState('[ok] 已连接 aria2 ' + ver +
                     (enabled.indexOf('RPC') >= 0 ? '' : ' (未启用 RPC?)'), 'ok');
-                appendLog('🔌 aria2 连接成功, 版本 ' + ver);
+                appendLog('[aria2] 连接成功, 版本 ' + ver);
             } catch (e) {
-                arSetState('❌ ' + e.message, 'bad');
-                appendLog('🔌 aria2 连接失败: ' + e.message);
+                arSetState('[err] ' + e.message, 'bad');
+                appendLog('[aria2] 连接失败: ' + e.message);
             } finally {
                 arTest.disabled = false;
             }
@@ -4167,17 +4182,17 @@
             let p = null;
             try { p = parseUrl(($('dlr-url') && $('dlr-url').value) || location.href); }
             catch (e) {
-                setStatus('⚠ 请先填入或打开一个回放页面', true);
+                setStatus('[warn] 请先填入或打开一个回放页面', true);
                 return;
             }
             const oldText = btn.textContent;
             btn.disabled = true;
-            btn.textContent = '⏳ 拉取中...';
+            btn.textContent = '[run] 拉取中...';
             try {
                 const list = await fetchAllChat(p.roomId, p.liveUuid, 20);
                 if (!list.length) {
-                    setStatus('⚠ 这个回放没有可导出的聊天记录', true);
-                    appendLog('💬 聊天记录: 0 条');
+                    setStatus('[warn] 这个回放没有可导出的聊天记录', true);
+                    appendLog('[chat] 聊天记录: 0 条');
                     return;
                 }
                 const title = (prepCache && prepCache.model && prepCache.model.title) || '直播回放';
@@ -4185,11 +4200,11 @@
                 const base = (sanitize(title) || 'chat') + '-聊天记录.' + out.ext;
                 const blob = new Blob([out.text], { type: out.mime });
                 await downloadBlob(blob, base);
-                setStatus('💬 已导出 ' + list.length + ' 条聊天记录: ' + base);
-                appendLog('💬 已导出 ' + list.length + ' 条 (' + out.ext + '): ' + base);
+                setStatus('[chat] 已导出 ' + list.length + ' 条聊天记录: ' + base);
+                appendLog('[chat] 已导出 ' + list.length + ' 条 (' + out.ext + '): ' + base);
             } catch (e) {
-                setStatus('❌ 聊天记录导出失败: ' + e.message, true);
-                appendLog('❌ 聊天记录导出失败: ' + e.message);
+                setStatus('[err] 聊天记录导出失败: ' + e.message, true);
+                appendLog('[err] 聊天记录导出失败: ' + e.message);
             } finally {
                 btn.disabled = false;
                 btn.textContent = oldText;
@@ -4623,7 +4638,7 @@
             qBox.value = '';
             Q.items = [];
             renderQueue();
-            setStatus('✕ 队列已清空');
+            setStatus('[queue] 队列已清空');
         });
 
         // 调度器：逐个执行. 单个失败不中断整队——用户排了 5 个，第 3 个签名过期
@@ -4632,11 +4647,11 @@
             if (Q.running) return;
             const { out, errs } = parseQueueInput(qBox.value);
             if (errs.length) {
-                appendLog('⚠ 队列有 ' + errs.length + ' 行无法识别:');
+                appendLog('[warn] 队列有 ' + errs.length + ' 行无法识别:');
                 errs.slice(0, 5).forEach((m) => appendLog('   ' + m));
-                if (!out.length) { setStatus('❌ 队列里没有可执行的回放', true); return; }
+                if (!out.length) { setStatus('[err] 队列里没有可执行的回放', true); return; }
             }
-            if (!out.length) { setStatus('⚠ 队列为空', true); return; }
+            if (!out.length) { setStatus('[warn] 队列为空', true); return; }
 
             Q.items = out.map((r, i) => ({ id: ++queueSeq, roomId: r.roomId, liveUuid: r.liveUuid }));
             Q.running = true;
@@ -4646,13 +4661,13 @@
             const btn = $('dlr-go');
             if (btn) btn.disabled = true;
             const okList = [], failList = [];
-            appendLog('▶ 队列开始: 共 ' + Q.items.length + ' 个回放, 顺序执行');
+            appendLog('[queue] 队列开始: 共 ' + Q.items.length + ' 个回放, 顺序执行');
             try {
                 for (let i = 0; i < Q.items.length; i++) {
-                    if (DL.cancel) { appendLog('⏹ 队列已被中断, 剩余 ' + (Q.items.length - i) + ' 个未执行'); break; }
+                    if (DL.cancel) { appendLog('[stop] 队列已被中断, 剩余 ' + (Q.items.length - i) + ' 个未执行'); break; }
                     Q.current = i;
                     const it = Q.items[i];
-                    setStatus('队列 ' + (i + 1) + '/' + Q.items.length + ' · 正在处理...');
+                    setStatus('[queue] 队列 ' + (i + 1) + '/' + Q.items.length + ' · 正在处理...');
                     appendLog('—— 队列 [' + (i + 1) + '/' + Q.items.length + '] ' +
                         (it.roomId ? 'roomId=' + it.roomId + ' ' : '') + 'liveUuid=' + it.liveUuid);
                     let itemErr = '';
@@ -4676,9 +4691,9 @@
                         okList.push({ liveUuid: it.liveUuid, name: lastRunResult.name });
                     } else {
                         const reason = itemErr ||
-                            ((statusEl && statusEl.textContent) || '未知错误').replace(/^❌\s*失败\s*[:：]\s*/, '');
+                            ((statusEl && statusEl.textContent) || '未知错误').replace(/^\[err\]\s*失败\s*[:：]\s*/, '');
                         failList.push({ liveUuid: it.liveUuid, err: reason });
-                        appendLog('❌ 队列 [' + (i + 1) + '] 失败:' + reason);
+                        appendLog('[err] 队列 [' + (i + 1) + '] 失败:' + reason);
                     }
                 }
             } finally {
@@ -4689,15 +4704,15 @@
                 if (btn) btn.disabled = false;
                 const done = okList.length, bad = failList.length;
                 const skipped = Q.items.length - done - bad;
-                let summary = '🏁 队列结束: 成功 ' + done;
+                let summary = '[queue] 队列结束: 成功 ' + done;
                 if (bad) summary += ' · 失败 ' + bad;
                 if (skipped > 0) summary += ' · 未执行 ' + skipped;
                 appendLog(summary);
                 if (okList.length) {
-                    appendLog('   ✅ ' + okList.map((o) => o.name || o.liveUuid).slice(0, 8).join(',') +
+                    appendLog('   [ok] ' + okList.map((o) => o.name || o.liveUuid).slice(0, 8).join(',') +
                         (okList.length > 8 ? ' 等 ' + okList.length + ' 个' : ''));
                 }
-                failList.slice(0, 5).forEach((f) => appendLog('   ❌ ' + f.liveUuid + ' ' + f.err));
+                failList.slice(0, 5).forEach((f) => appendLog('   [err] ' + f.liveUuid + ' ' + f.err));
                 setStatus(summary + (bad ? ' (点状态栏看详情)' : ''), bad > 0);
                 try { window.__renderRetryRow && window.__renderRetryRow(); } catch (e) { }
             }
@@ -4715,7 +4730,7 @@
                 clipFrom = parseTimeArg($('dlr-from').value, '开始时间');
                 clipTo = parseTimeArg($('dlr-to').value, '结束时间');
             } catch (e) {
-                setStatus('❌ 截取时间错误:' + e.message, true);
+                setStatus('[err] 截取时间错误:' + e.message, true);
                 return;
             }
             const opts = {
@@ -4732,28 +4747,28 @@
                 const { roomId, liveUuid } = parseUrl(raw);
                 run(roomId, liveUuid, opts);
             } catch (e) {
-                setStatus('❌ ' + e.message, true);
+                setStatus('[err] ' + e.message, true);
             }
         });
 
         try {
             const p = parseUrl(location.href);
             $('dlr-url').value = location.href;
-            setStatus('检测到回放 · roomId=' + p.roomId + ' · liveUuid=' + p.liveUuid.slice(0, 8) + '...');
+            setStatus('[info] 检测到回放 · roomId=' + p.roomId + ' · liveUuid=' + p.liveUuid.slice(0, 8) + '...');
             // 预解析：检测到回放页且开关开启时，后台先跑 csrf/播放地址/m3u8，
             // 点下载直接进入切片阶段. 失败不打扰用户，状态栏提示即可.
             if (prefetch.checked) {
-                setStatus('⏳ 正在预取播放地址与切片索引...');
+                setStatus('[net] 正在预取播放地址与切片索引...');
                 prep(p.roomId, p.liveUuid, resSel.value).then(() => {
                     if (window.__updateNameTip) window.__updateNameTip();
                     if (fillResOptions) fillResOptions(prepCache.parsed.variants, prepCache.resInfo);
-                    setStatus('✅ 就绪 · ' + (prepCache.model.title || '未命名') +
+                    setStatus('[ok] 就绪 · ' + (prepCache.model.title || '未命名') +
                         ' · ' + prepCache.parsed.segments.length + ' 个切片, 可开始下载');
                 }).catch((e) => {
-                    setStatus('⚠ 预取失败:' + e.message + ' (点击下载将重新获取)', true);
+                    setStatus('[warn] 预取失败:' + e.message + ' (点击下载将重新获取)', true);
                 });
             } else {
-                setStatus('检测到回放 · roomId=' + p.roomId +
+                setStatus('[info] 检测到回放 · roomId=' + p.roomId +
                     ' · liveUuid=' + p.liveUuid.slice(0, 8) + '... · 点击"下载本页回放"');
             }
         } catch (e) {
